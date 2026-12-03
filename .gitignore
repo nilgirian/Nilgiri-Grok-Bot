@@ -31,3 +31,8 @@ segments/
 /*-PT.md
 
 .DS_Store
+
+# Local root copies of session notes and redacted transcripts
+# (canonical copies live in session-notes/ and redacted/)
+/*-notes.md
+/*redacted*.md
