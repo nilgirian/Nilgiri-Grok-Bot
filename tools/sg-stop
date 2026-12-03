@@ -1,0 +1,3 @@
+#!/bin/bash
+# sg-stop : close session and delete run dir (save ts.log first if you need it for the session log)
+screen -S sgb -X quit 2>/dev/null; pkill -f singrokbot/tools/wrapper.exp 2>/dev/null; rm -rf /home/box/agent-data/singrokbot/tools/run

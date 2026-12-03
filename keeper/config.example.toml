@@ -1,0 +1,35 @@
+# Copy to config.toml and fill in. Do not put secrets in this example file.
+# The live sitting will refuse to start until the webhook and passwords are set
+# (via env or the files named below).
+
+# Webhook URL from the Grok Bot routine panel (Nilgiri Grok Bot). Placeholder:
+webhook_url = ""
+
+# File that will hold the webhook sender secret. The file does not exist yet.
+# You can also set SINGROKBOT_WEBHOOK_URL and SINGROKBOT_WEBHOOK_SECRET in the environment.
+webhook_secret_file = "/home/box/agent-data/secrets-shared/singrokbot-webhook-secret.txt"
+webhook_secret_env = "SINGROKBOT_WEBHOOK_SECRET"
+
+# Public SSH player password (not the game password). File does not need to exist
+# if SINGROKBOT_SSH_PASSWORD is set. Never commit or log this value.
+ssh_password_file = "/home/box/agent-data/secrets-shared/singrokbot-ssh-password.txt"
+ssh_password_env = "SINGROKBOT_SSH_PASSWORD"
+
+# Game password file (same path the sg-* tools use). stdin/file only; never logged.
+game_password_file = "/home/box/agent-data/secrets-shared/singrokbot-login.txt"
+
+hours = 3.0
+debounce_seconds = 25.0
+who_poll_seconds = 75.0
+keepalive_seconds = 420.0
+max_wakes_per_10_min = 8
+phrases_wait_seconds = 120.0
+require_webhook_for_live = true
+
+
+# Session logs go to this private repo, never to Neo-Nilgiri. If the repo or
+# branch is missing at commit time, the log is kept locally and the sitting
+# reports a failure. This working tree is a clone of that repo.
+log_repo = "nilgirian/Nilgiri-Grok-Bot"
+log_branch = "main"
+log_dir = "logs"

@@ -1,0 +1,4 @@
+#!/bin/bash
+# sg-deadline <minutes> : set run/deadline (epoch) = now + minutes; sg-next honors it.
+D=${SG_RUN:-/home/box/agent-data/singrokbot/tools/run}; M=${1:?minutes}
+echo $(( $(date +%s) + M*60 )) > $D/deadline; echo ">>> DEADLINE $(date -d @$(cat $D/deadline) '+%H:%M:%S')"

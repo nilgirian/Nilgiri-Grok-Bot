@@ -1,0 +1,8 @@
+#!/bin/bash
+# sg-start [minutes] : optional minutes -> sg-login sets run/deadline at world entry.
+# sg-start : start the persistent ssh session in a detached screen. Password is NOT handled here; use sg-send.
+D=/home/box/agent-data/singrokbot/tools/run; mkdir -p $D; rm -f $D/in $D/out.log $D/ts.log $D/off; : > $D/out.log; : > $D/ts.log; echo 0 > $D/off
+[ -n "$1" ] && echo "$1" > $D/deadline_min
+date '+%Y-%m-%d %H:%M:%S %Z' > $D/start.txt
+CMD=${SG_CMD:-"ssh -F /home/box/agent-data/singrokbot/tools/ssh_config player@nilgiri.net"}
+screen -dmS sgb expect /home/box/agent-data/singrokbot/tools/wrapper.exp $D $CMD

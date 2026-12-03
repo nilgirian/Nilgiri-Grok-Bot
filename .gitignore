@@ -1,0 +1,33 @@
+# Secrets — never commit
+config.toml
+*.env
+.env*
+*password*
+*secret*
+*credential*
+*.pem
+id_rsa
+id_ed25519
+*.key
+!config.example.toml
+
+# Bundled dependencies, virtualenvs, caches
+keeper/vendor/
+**/.venv/
+**/venv/
+**/__pycache__/
+*.py[cod]
+
+# Runtime state
+keeper/var/
+tools/run/
+tools/run-*/
+keeper/testdata/published-logs/
+
+# Raw unredacted captures (may contain private tells and login exchanges)
+segments/
+
+# Local root copies of published logs (canonical copies live in logs/)
+/*-PT.md
+
+.DS_Store

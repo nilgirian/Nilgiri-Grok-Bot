@@ -1,0 +1,21 @@
+#!/bin/bash
+# sg-logpack <ts.log> [out.md] [password_file] : markdown skeleton with redacted transcript; model fills only Summary.
+TS=${1:?ts.log}; OUTMD=${2:-/dev/stdout}; PWF=$3
+NAME=$(date '+%Y-%m-%d_%H%M-PT')
+{
+echo "# SinGrokBot session $NAME"; echo
+echo "## Summary"; echo "- Who was there: TODO"; echo "- Questions & answers: TODO (one line each)"; echo "- Follow-ups: TODO"; echo "- Exit: humorous farewell, then linkdead via sg-stop (no quit)."; echo
+echo "## Cost"; echo "- Estimated tokens (estimate, not measured): TODO — basis: model calls × avg context + outputs."; echo
+echo "## Transcript"; echo "Timestamps in square brackets are PT."; echo; echo '```text'
+python3 - "$TS" "$PWF" <<'PY'
+import re,sys
+t=open(sys.argv[1],errors='replace').read()
+pw=open(sys.argv[2]).read().strip() if len(sys.argv)>2 and sys.argv[2] else ''
+if pw: t=t.replace(pw,'[PASSWORD REDACTED]')
+t=re.sub(r'(What is the password\?[^\n]*?\]) ?[^\n\[]+', r'\1 [PASSWORD REDACTED]', t)
+t=re.sub(r'[\x00-\x08\x0b-\x1f\x7f\xff\xfb\xfc]','',t)
+print(t.replace('```',"'''"))
+PY
+echo '```'
+} > "$OUTMD"
+[ "$OUTMD" != /dev/stdout ] && echo ">>> LOGPACK $OUTMD ($NAME.md)"

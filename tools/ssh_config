@@ -1,0 +1,9 @@
+Host nilgiri.net
+  HostName 45.33.58.137
+  User player
+  HostKeyAlias nilgiri.net
+  UserKnownHostsFile /home/box/agent-data/singrokbot/tools/known_hosts
+  StrictHostKeyChecking yes
+  HostKeyAlgorithms ssh-ed25519
+  PubkeyAuthentication no
+  PreferredAuthentications password,keyboard-interactive

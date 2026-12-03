@@ -1,0 +1,27 @@
+#!/bin/bash
+# echo "$PW" | sg-login   (or: sg-login < pwfile) : whole login chain; game password from stdin only. Prints >>> IN_WORLD or >>> ERROR.
+# ssh password is the public "letmein". Handles linkdead reconnect (no menu -> no "1").
+T=/home/box/agent-data/singrokbot/tools; D=$T/run; IN=$(cat); PW=$(printf '%s\n' "$IN" | sed -n -E 's/^[^:=]*pass[^:=]*[:=][[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/Ip' | head -1); [ -n "$PW" ] || PW=$(printf '%s\n' "$IN" | head -1); unset IN
+[ -n "$PW" ] || { echo ">>> ERROR no password on stdin"; exit 1; }
+[ -f $D/out.log ] || $T/sg-start
+snd(){ printf '%s\r' "$1" > $D/in.tmp && mv $D/in.tmp $D/in; }
+# waitfor <regex> <secs> : match in new raw bytes since mark
+waitfor(){ local end=$((SECONDS+$2)); while [ $SECONDS -lt $end ]; do tail -c +$((MARK+1)) $D/out.log 2>/dev/null | tr -d '\r' | grep -a -q -E "$1" && return 0; sleep 0.3; done; return 1; }
+mark(){ MARK=$(wc -c < $D/out.log | tr -d ' '); }
+MARK=0
+waitfor 'assword:' 20 || { echo ">>> ERROR no ssh password prompt"; exit 1; }
+mark; snd letmein
+waitfor 'text color' 20 || { echo ">>> ERROR no color prompt"; exit 1; }
+mark; snd no
+waitfor 'wish to be known' 20 || { echo ">>> ERROR no name prompt"; exit 1; }
+mark; snd SinGrokBot
+waitfor 'What is the password' 15 || { echo ">>> ERROR no game password prompt"; exit 1; }
+mark; snd "$PW"; unset PW
+waitfor 'PRESS RETURN|Reconnecting|Wrong password|[Ii]ncorrect' 15 || { echo ">>> ERROR no response after password"; exit 1; }
+tail -c +$((MARK+1)) $D/out.log | grep -a -q -E 'Wrong password|[Ii]ncorrect' && { echo ">>> ERROR bad password"; exit 1; }
+if tail -c +$((MARK+1)) $D/out.log | grep -a -q 'Reconnecting'; then R=1; else mark; snd ""; R=0
+  waitfor 'Make your choice|Reconnecting|> *$' 15; tail -c +$((MARK+1)) $D/out.log | grep -a -q 'Make your choice' && { mark; snd 1; waitfor 'Welcome to the land|>' 10; }
+fi
+sleep 1; wc -c < $D/out.log | tr -d ' ' > $D/next_offset; wc -c < $D/out.log | tr -d ' ' > $D/off
+[ -f $D/deadline_min ] && $T/sg-deadline $(cat $D/deadline_min) >/dev/null
+echo ">>> IN_WORLD$([ $R = 1 ] && echo ' (reconnected)')"

@@ -1,0 +1,30 @@
+# usage: expect wrapper.exp <rundir> <command...>   (event-driven; polls the "in" file every 100 ms)
+log_user 0
+set dir [lindex $argv 0]
+set cmd [lrange $argv 1 end]
+set raw [open $dir/out.log a]
+set tsl [open $dir/ts.log a]
+fconfigure $raw -buffering none
+fconfigure $tsl -buffering none
+eval spawn $cmd
+proc stamp {data} {
+  global raw tsl
+  puts -nonewline $raw $data
+  puts -nonewline $tsl "\[[clock format [clock seconds] -format %H:%M:%S]\] $data"
+}
+expect_background {
+  -re ".+" { stamp [string map [list "\r" ""] $expect_out(buffer)] }
+  eof { close $raw; close $tsl; exit 0 }
+}
+proc poll {} {
+  global dir spawn_id
+  set f $dir/in
+  if {[file exists $f]} {
+    set h [open $f]; set d [read $h]; close $h
+    file delete $f
+    send -i $spawn_id -- $d
+  }
+  after 100 poll
+}
+poll
+vwait forever

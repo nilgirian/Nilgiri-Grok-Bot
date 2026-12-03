@@ -1,0 +1,4 @@
+#!/bin/bash
+# sg-read : print output not yet shown
+D=/home/box/agent-data/singrokbot/tools/run; N=$(cat $D/off 2>/dev/null || echo 0)
+tail -c +$((N+1)) $D/out.log; wc -c < $D/out.log | tr -d ' ' > $D/off

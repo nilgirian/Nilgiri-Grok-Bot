@@ -1,0 +1,8 @@
+#!/bin/bash
+# sg-say "text" : speak in-game; long text is split into up to 6 says. Does NOT read output (use sg-wait/sg-read), so no message is ever swallowed.
+D=/home/box/agent-data/singrokbot/tools; T="$1"; i=0
+touch $D/run/last_say 2>/dev/null
+while [ -n "$T" ] && [ $i -lt 6 ]; do
+  if [ ${#T} -le 230 ]; then C="$T"; T=""; else C="${T:0:230}"; C="${C% *}"; T="${T:${#C}}"; T="${T# }"; fi
+  printf 'say %s\r' "$C" > $D/run/in.tmp && mv $D/run/in.tmp $D/run/in; i=$((i+1)); sleep 0.4
+done

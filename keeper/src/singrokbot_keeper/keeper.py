@@ -1,0 +1,483 @@
+"""Main session loop. Does not go live unless login() is called by __main__."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections import deque
+from pathlib import Path
+
+from . import followups, phrases, paths
+from .config import Config
+from .detect import Trigger, classify_line, continuation
+from .logpack import pack_transcript
+from .mud import Mud, MudError, connection_lost, is_void, read_game_password
+from .outbox import Outbox, OutboxError
+from .publish import publish, url_for, PublishError
+from . import status as health
+from .session_state import SessionState, format_pt, now_epoch, save, session_dir, session_id_from
+from .sin_move import commands_for
+from .summary import load_jsonl, render
+from .webhook import post_event
+from .paths import DEFAULT_LOG_REPO
+from .who import parse_who
+
+
+def log_event(path: Path, obj: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    obj = {"ts": format_pt(), **obj}
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+
+class WakeGate:
+    def __init__(self, max_per_10: int = 8):
+        self.max_per_10 = max_per_10
+        self.times: deque[float] = deque()
+        self.queue: list[dict] = []
+
+    def allow(self) -> bool:
+        now = time.time()
+        while self.times and now - self.times[0] > 600:
+            self.times.popleft()
+        if len(self.times) >= self.max_per_10:
+            return False
+        self.times.append(now)
+        return True
+
+
+class Keeper:
+    def __init__(self, cfg: Config, state: SessionState, run_dir: Path):
+        self.cfg = cfg
+        self.state = state
+        self.run_dir = run_dir
+        self.sess_dir = session_dir(state.session_id)
+        self.events_path = self.sess_dir / "events.jsonl"
+        self.outbox = Outbox(run_dir / "outbox.jsonl", session_id=state.session_id)
+        self.phrases_path = self.sess_dir / "phrases.json"
+        self.mud = Mud(run_dir)
+        self.gate = WakeGate(cfg.max_wakes_per_10_min)
+        self.bucket: list[Trigger] = []
+        self.bucket_open = 0.0
+        self.last_who_at = 0.0
+        self.last_in_at = time.time()
+        self.last_who: list[str] = list(state.last_who or [])
+        self.followups_fired = {n.lower() for n in (state.followups_fired or [])}
+        self.pending = followups.still_pending()
+        self.used_fallback = False
+        self.phrase_set: dict = {}
+        self.online_seen: list[str] = []
+        self.drops: list[str] = []
+        self.deliveries: list[dict] = []
+        self.bugs: list[dict] = []
+        self._context: deque[str] = deque(maxlen=40)
+        self.recent_until: dict[str, float] = {}
+        self.sticky_seconds = 480.0
+        self.exit_note = "not yet"
+        self._game_password_present = False
+
+    def _event(self, **obj) -> None:
+        log_event(self.events_path, obj)
+
+    def _health(self, status: str, **fields) -> None:
+        remaining = int(self.state.remaining_seconds()) if not self.state.overdue() else 0
+        health.write(
+            status,
+            session=self.state.session_id,
+            world="yes" if self.state.world_entered else "no",
+            office=fields.pop("office", None),
+            remaining_s=remaining,
+            log_repo=self.cfg.log_repo_resolved() if hasattr(self.cfg, "log_repo_resolved") else DEFAULT_LOG_REPO,
+            **fields,
+        )
+
+    def report_error(self, reason: str, detail: str = "") -> None:
+        """POST kind=keeper_error and record health. Never include secrets."""
+        detail = (detail or "")[:200]
+        self._health("error", error=reason, office=None)
+        self._event(type="keeper_error", reason=reason, detail=detail)
+        payload = {
+            **self._payload_base(),
+            "kind": "keeper_error",
+            "player": "",
+            "channel": "system",
+            "text": reason,
+            "lines": [],
+            "context": [],
+            "error": reason,
+            "detail": detail,
+        }
+        try:
+            ok, note = post_event(self.cfg, payload)
+            self._event(type="keeper_error_posted", ok=ok, webhook=note)
+        except Exception as e:  # noqa: BLE001
+            self._event(type="keeper_error_posted", ok=False, webhook=type(e).__name__)
+
+    def _send(self, text: str) -> None:
+        self.mud.send(text)
+        self.last_in_at = time.time()
+
+    def login(self, ssh_password: str, game_password: str) -> str:
+        status = self.mud.login(ssh_password=ssh_password, game_password=game_password)
+        self._game_password_present = True
+        self.state.world_entered = True
+        save(self.state)
+        self._event(type="login", status=status)
+        self._health("starting", world="yes", office="no")
+        return status
+
+    def _ensure_office(self) -> None:
+        note = self.mud.go_to_office()
+        self._event(type="office", note=note)
+        self.last_in_at = time.time()
+        look = self.mud.look() if "already" not in note else ""
+        in_office = self.mud.location_kind(look) == "office" if look else "office" in note or "already" in note
+        if not look and "already" in note:
+            in_office = True
+        # Re-look after a walk so health is accurate.
+        if not in_office:
+            look = self.mud.look()
+            in_office = self.mud.location_kind(look) == "office"
+        self._health("up" if in_office else "starting", world="yes", office="yes" if in_office else "no")
+
+    def _payload_base(self) -> dict:
+        return {
+            "session_id": self.state.session_id,
+            "pending_followups": followups.still_pending(),
+            "online": [n for n in self.last_who if n.lower() != "singrokbot"],
+            "deadline_pt": self.state.deadline_pt(),
+            "office_room_ok": True,
+            "phrases_path": str(self.phrases_path),
+            "outbox_path": str(self.outbox.path),
+        }
+
+    def _fire(self, payload: dict) -> bool:
+        if not self.gate.allow():
+            self.gate.queue.append(payload)
+            self._event(type="wake_queued", kind=payload.get("kind"))
+            return False
+        ok, note = post_event(self.cfg, payload)
+        self._event(type="wake", kind=payload.get("kind"), player=payload.get("player"),
+                    channel=payload.get("channel"), text=payload.get("text") or "",
+                    webhook=note, ok=ok, replies=[])
+        return ok
+
+    def _flush_queue(self) -> None:
+        while self.gate.queue and self.gate.allow():
+            payload = self.gate.queue.pop(0)
+            ok, note = post_event(self.cfg, payload)
+            self._event(type="wake", kind=payload.get("kind"), player=payload.get("player"),
+                        text=payload.get("text") or "", webhook=note, ok=ok, queued=True)
+
+    def session_start_wake(self) -> None:
+        self._send("who")
+        time.sleep(1.0)
+        self._ingest(self.mud.read_new())
+        payload = {
+            **self._payload_base(),
+            "kind": "session_start",
+            "player": "",
+            "channel": "system",
+            "text": "Generate original arrival and farewell lines for this sitting. Write them to phrases_path (or the outbox as channel=phrases). Do not reuse a previous sitting's lines.",
+            "lines": [],
+            "context": [],
+        }
+        self._fire(payload)
+        deadline = time.time() + self.cfg.phrases_wait_seconds
+        while time.time() < deadline:
+            self._drain_outbox()
+            if self.phrases_path.is_file():
+                break
+            time.sleep(0.4)
+        self.phrase_set = phrases.load_phrases(self.phrases_path)
+        self.used_fallback = bool(self.phrase_set.get("used_fallback") or self.phrase_set.get("source") == "missing")
+        self.state.phrases_ready = True
+        save(self.state)
+        arrival = self.phrase_set["arrival"]
+        self._send(f"gossip {arrival}")
+        self._event(type="arrival", text=arrival, fallback=self.used_fallback)
+        time.sleep(0.5)
+        # Follow-ups for anyone already online.
+        self._check_followups(force_who=False)
+
+    def _check_followups(self, force_who: bool) -> None:
+        if force_who or not self.last_who:
+            self._send("who")
+            time.sleep(1.0)
+            chunk = self.mud.read_new()
+            if chunk:
+                self._ingest(chunk)
+        pending = [p for p in followups.still_pending() if p.lower() not in self.followups_fired]
+        online_l = {n.lower(): n for n in self.last_who}
+        for name in pending:
+            if name.lower() in online_l:
+                self.followups_fired.add(name.lower())
+                self.state.followups_fired = sorted(self.followups_fired)
+                save(self.state)
+                payload = {
+                    **self._payload_base(),
+                    "kind": "followup",
+                    "player": online_l[name.lower()],
+                    "channel": "system",
+                    "text": f"{online_l[name.lower()]} is online and has a pending follow-up.",
+                    "lines": [],
+                    "context": list(self._context),
+                }
+                self._fire(payload)
+
+    def _ingest(self, chunk: str) -> None:
+        if not chunk:
+            return
+        if is_void(chunk):
+            self._send("look")
+            self._event(type="void", note="sent look")
+        if connection_lost(chunk) and not is_void(chunk):
+            raise MudError("disconnected")
+        parsed = parse_who(chunk)
+        if parsed["names"]:
+            self.last_who = parsed["names"]
+            self.state.last_who = parsed["names"]
+            for n in parsed["others"]:
+                if n not in self.online_seen:
+                    self.online_seen.append(n)
+            save(self.state)
+        for line in chunk.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            # Keep speech-like lines in context.
+            if "gossips," in s or "tells you," in s or " says," in s or " asks," in s or " exclaims," in s:
+                self._context.append(s)
+            trig = classify_line(s)
+            if not trig:
+                trig = continuation(s, self.recent_until, time.time())
+            if not trig:
+                continue
+            if trig.kind in {"tell", "mention", "bug", "sin_move"} or trig.addressed():
+                self.recent_until[trig.player.lower()] = time.time() + self.sticky_seconds
+            if trig.kind == "friend_login" and trig.player.lower() in {p.lower() for p in followups.still_pending()}:
+                self._check_followups(force_who=True)
+                continue
+            if trig.kind == "sin_move":
+                self._handle_sin_move(trig)
+                continue
+            self.bucket.append(trig)
+            if not self.bucket_open:
+                self.bucket_open = time.time()
+            if "bug" in trig.tags or trig.kind == "bug":
+                self.bugs.append({"player": trig.player, "text": trig.text, "line": trig.line})
+
+    def _handle_sin_move(self, trig: Trigger) -> None:
+        look = ""
+        cmds = commands_for(trig.text, look)
+        if not cmds or cmds == ["look", "east"] or "look" in cmds:
+            look = self.mud.look()
+            cmds = commands_for(trig.text, look)
+        for c in cmds:
+            self._send(c)
+            time.sleep(0.4)
+        self._event(type="sin_move", player=trig.player, text=trig.text, commands=cmds)
+        # Still wake so the routine can reply if Sin also asked something.
+        if trig.text and not _only_move(trig.text):
+            self.bucket.append(trig)
+            if not self.bucket_open:
+                self.bucket_open = time.time()
+
+    def _flush_bucket(self) -> None:
+        if not self.bucket:
+            return
+        wait = self.cfg.debounce_seconds
+        if time.time() - self.bucket_open < wait:
+            return
+        batch = self.bucket
+        self.bucket = []
+        self.bucket_open = 0.0
+        # One payload: prefer tell/mention/bug over a plain gossip_question as the headline.
+        rank = {"sin_move": 0, "tell": 1, "mention": 2, "bug": 3, "followup": 4, "gossip_question": 5}
+        batch_sorted = sorted(batch, key=lambda t: rank.get(t.kind, 9))
+        head = batch_sorted[0]
+        payload = {
+            **self._payload_base(),
+            "kind": head.kind,
+            "player": head.player,
+            "channel": head.channel,
+            "text": head.text,
+            "lines": [t.line for t in batch],
+            "context": list(self._context),
+            "batch": [
+                {"kind": t.kind, "player": t.player, "channel": t.channel, "text": t.text} for t in batch
+            ],
+        }
+        self._fire(payload)
+
+    def _drain_outbox(self) -> None:
+        for item, raw, err in self.outbox.read_new():
+            if err or item is None:
+                self._event(type="outbox_rejected", error=err, raw=raw[:200])
+                continue
+            if item.channel == "phrases":
+                obj = {
+                    "arrival": item.arrival,
+                    "farewell_gossip": item.farewell_gossip,
+                    "farewell_say": item.farewell_say,
+                    "session_id": self.state.session_id,
+                }
+                tmp = self.phrases_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+                tmp.replace(self.phrases_path)
+                self._event(type="phrases_written")
+                continue
+            try:
+                lines = item.game_lines()
+            except OutboxError as e:
+                self._event(type="outbox_rejected", error=str(e))
+                continue
+            for line in lines:
+                self._send(line)
+                time.sleep(0.4)
+            if item.channel == "tell" and item.to:
+                # A tell to a pending player counts as a delivery attempt.
+                if item.to.lower() in {p.lower() for p in followups.pending_from_answers()}:
+                    when = format_pt()
+                    followups.record_delivery(item.to, self.state.session_id, when, note="tell from routine")
+                    self.deliveries.append({"player": item.to, "when_pt": when, "note": "tell from routine"})
+            self._event(type="reply", channel=item.channel, to=item.to, text=item.text or item.command or "")
+
+    def loop_until_deadline(self) -> None:
+        while not self.state.overdue():
+            try:
+                chunk = self.mud.read_new()
+                if chunk:
+                    self._ingest(chunk)
+                self._flush_bucket()
+                self._drain_outbox()
+                self._flush_queue()
+                now = time.time()
+                if now - self.last_who_at >= self.cfg.who_poll_seconds:
+                    self._send("who")
+                    self.last_who_at = now
+                    time.sleep(0.8)
+                    self._ingest(self.mud.read_new())
+                    self._check_followups(force_who=False)
+                if now - self.last_in_at >= self.cfg.keepalive_seconds:
+                    self._send("look")
+                if not self.mud.connected():
+                    raise MudError("disconnected")
+            except MudError as e:
+                self._recover(str(e))
+            time.sleep(0.2)
+        # Flush a last short bucket before exit, without waiting the full debounce.
+        if self.bucket:
+            self.bucket_open = 0.0
+            self._flush_bucket()
+            # Give a brief moment for a last outbox write.
+            time.sleep(min(8.0, self.cfg.phrases_wait_seconds))
+            self._drain_outbox()
+
+    def _recover(self, why: str) -> None:
+        self.drops.append(f"{format_pt()}: {why}")
+        self.state.drops += 1
+        self.state.reconnected = True
+        save(self.state)
+        self._event(type="drop", why=why)
+        self.mud.close()
+        if self.state.overdue():
+            return
+        ssh = self.cfg.ssh_password()
+        if not ssh:
+            raise MudError("cannot reconnect: ssh password is not configured")
+        gp = read_game_password(Path(self.cfg.game_password_file))
+        # Retry every ~2 minutes until the game is back or time is up (session rule).
+        while not self.state.overdue():
+            try:
+                status = self.mud.login(ssh_password=ssh, game_password=gp)
+                del gp
+                self._event(type="reconnect", status=status)
+                self._ensure_office()
+                self._send(f"gossip {phrases.RECONNECT}")
+                return
+            except MudError as e:
+                self._event(type="reconnect_failed", why=str(e))
+                time.sleep(120)
+
+    def exit_and_publish(self, game_password: str | None) -> dict:
+        self.state.exit_started = True
+        save(self.state)
+        fg = (self.phrase_set or {}).get("farewell_gossip") or phrases.FALLBACK_FAREWELL_GOSSIP
+        fs = (self.phrase_set or {}).get("farewell_say") or phrases.FALLBACK_FAREWELL_SAY
+        if self.mud.connected():
+            try:
+                self._send(f"gossip {fg}")
+                time.sleep(0.6)
+                self._send(f"say {fs}")
+                time.sleep(0.6)
+                self.exit_note = self.mud.exit_cleanly()
+            except MudError as e:
+                self.exit_note = f"exit error: {e}"
+                self.mud.close()
+        else:
+            self.exit_note = "already disconnected; no encamp"
+        self._event(type="exit", note=self.exit_note)
+        # Build the published log from a template + redacted transcript.
+        ts_log = self.run_dir / "ts.log"
+        # Copy ts into the session dir first (sg-stop equivalent must not drop it).
+        dest_ts = self.sess_dir / "ts.log"
+        if ts_log.is_file():
+            dest_ts.write_bytes(ts_log.read_bytes())
+        packed = pack_transcript(dest_ts, password=game_password)
+        body = render(
+            session_id=self.state.session_id,
+            login_pt=self.state.login_pt(),
+            exit_pt=format_pt(),
+            deadline_pt=self.state.deadline_pt(),
+            online=self.online_seen,
+            events=load_jsonl(self.events_path),
+            deliveries=self.deliveries,
+            still_pending=followups.still_pending(),
+            bugs=self.bugs,
+            drops=self.drops,
+            exit_note=self.exit_note,
+            phrases=self.phrase_set or {},
+            used_fallback=self.used_fallback,
+        )
+        body += "```text\n" + packed + "\n```\n"
+        filename = f"{self.state.session_id}.md"
+        log_path = self.sess_dir / filename
+        log_path.write_text(body, encoding="utf-8")
+        # Also keep a copy next to earlier session logs.
+        archive = paths.LOCAL_PUBLISHED_LOGS / filename
+        archive.write_text(body, encoding="utf-8")
+        self.state.log_written = True
+        save(self.state)
+        try:
+            message = f"SinGrokBot session log {self.state.session_id.replace('_', ' ').replace('-PT', ' PT')}"
+            # Filename is YYYY-MM-DD_HHMM-PT; message follows the existing style.
+            repo = self.cfg.log_repo_resolved()
+            branch = self.cfg.log_branch_resolved()
+            directory = self.cfg.log_dir_resolved()
+            commit = publish(
+                log_path,
+                filename,
+                f"SinGrokBot session log {self.state.session_id[:-3].replace('_', ' ')} PT",
+                repo=repo,
+                branch=branch,
+                directory=directory,
+            )
+            self.state.published = True
+            self.state.commit = commit
+            save(self.state)
+            link = url_for(filename, repo=repo, branch=branch, directory=directory)
+        except PublishError as e:
+            commit = ""
+            link = ""
+            self._event(type="publish_failed", error=str(e))
+            self.report_error("publish_failed", str(e))
+            raise
+        self._event(type="published", commit=commit, url=link)
+        self._health("published", world="no", office="no")
+        return {"path": str(log_path), "url": link, "commit": commit, "exit": self.exit_note, "local_log": str(log_path)}
+
+
+def _only_move(text: str) -> bool:
+    from .sin_move import is_sin_movement
+    return is_sin_movement(text) and len(text.strip()) < 48

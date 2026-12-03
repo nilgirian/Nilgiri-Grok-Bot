@@ -1,0 +1,43 @@
+# SinGrokBot office-hours keeper
+
+A no-AI script that keeps SinGrokBot logged in, writes the session log, and wakes a Grok Bot webhook routine only when a player event needs an answer. Built 3 December 2026 from Frederick's approved design, then updated the same morning (2:57 AM PT) after his follow-up: no game-code hook, logs go to `nilgirian/Nilgiri-Grok-Bot`, and the keeper runs only during sittings.
+
+This tree does **not** start a sitting by itself. There is no persistent watchdog, systemd unit, or cron entry.
+
+The live working tree on the box is a clone of private repo `nilgirian/Nilgiri-Grok-Bot`. Secrets, `vendor/`, and run state stay gitignored.
+
+## Start a sitting
+
+```bash
+/home/box/agent-data/singrokbot/keeper/run.sh --hours 3
+```
+
+The office-hours schedule routine should start that, wait about 60–90 seconds, then run `./run.sh --status` and confirm the process is alive, logged in, and in the office. After that the schedule run exits. Do not enable that cutover until the supervised first sitting is agreed. **Nilgiri Grok Bot** creates the webhook routine when Frederick asks directly.
+
+Other commands:
+
+```bash
+./run.sh --status          # one-line health, no secrets (exit 1 if dead or error)
+./run.sh --dry-parse       # regexes over published logs (no login)
+./run.sh --check-outbox    # outbox unit checks (fake JSON only)
+```
+
+`--resume` exists only for a manual recovery after a human looks at a failure. The schedule must not call it to auto-restart a dead sitting. If the keeper dies mid-session it writes status, POSTs `kind=keeper_error` when it can, and stops.
+
+## What this does not do yet (open items)
+
+1. **Webhook URL and secret.** `config.example.toml` has placeholders. Copy it to `config.toml` or set `SINGROKBOT_WEBHOOK_URL` and `SINGROKBOT_WEBHOOK_SECRET`. The secret file path is `/home/box/agent-data/secrets-shared/singrokbot-webhook-secret.txt` (file does not exist yet). A live start refuses to run until both are set. Nilgiri Grok Bot creates the routine when Frederick asks directly; then store the URL and secret here without printing them.
+2. **SSH password env/file.** Set `SINGROKBOT_SSH_PASSWORD` or the file named in the example config. The game password is still read from the same file the `sg-*` tools use, on stdin/file only, and is never logged.
+3. **Log repo.** Session logs commit to private repo `nilgirian/Nilgiri-Grok-Bot`, branch `main`, path `logs/YYYY-MM-DD_HHMM-PT.md` (overridable in config or `SINGROKBOT_LOG_REPO` / `SINGROKBOT_LOG_BRANCH` / `SINGROKBOT_LOG_DIR`). If the repo or branch is missing at commit time, the log is kept locally and the failure is reported. The keeper never falls back to Neo-Nilgiri.
+
+## Layout
+
+- `src/singrokbot_keeper/` — Python package
+- `vendor/` — pexpect / ptyprocess, installed with `pip --target` so a box reset does not need apt
+- `var/` — runtime state, logs, outbox, `var/state/status.json` (not for publication)
+- `testdata/` — `--dry-parse` reads published logs from this repo's `logs/` directory (a local `published-logs/` cache is gitignored)
+- `ROUTINE.md` — webhook trigger and prompt; Nilgiri Grok Bot installs this when Frederick asks
+- `SUPERVISED-FIRST-SITTING.md` — first sitting plan
+- `DEBUG-HOOK-SPEC.dropped.md` — record of a MUD-side hook Frederick declined (3 Dec 2026)
+
+Detection is regex on normal game output only. The keeper never sends `environment notell on`. It logs in as `SinGrokBot` only, reuses `tools/ssh_config`, and commits at most one log file, byte for byte, to the configured log repo.

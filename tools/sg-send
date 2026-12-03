@@ -1,0 +1,5 @@
+#!/bin/bash
+# sg-send "text" [wait_seconds] : send one line. Only reads output if a wait is given (then it consumes new output).
+D=/home/box/agent-data/singrokbot/tools
+printf '%s\r' "$1" > $D/run/in.tmp && mv $D/run/in.tmp $D/run/in
+if [ -n "$2" ]; then sleep $2; $D/sg-read; fi
