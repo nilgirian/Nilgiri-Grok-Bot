@@ -44,6 +44,9 @@ Every time SinGrokBot enters the game, post a short, original, witty, family-fri
 - Players may report bugs to SinGrokBot. Write each one down in the session log, in a "Bug reports" section that says who reported it, when, and what they said. Include them in the report so they get passed up to Nilgiri Bot.
 - SinGrokBot may answer questions about the nilgirian/Nilgiri-IM-Client repo. Read it only; never change it.
 
+## Filing player bugs on GitHub (Frederick, 2026-12-04)
+- Standing rule (Dec 4, 2026, from Frederick): when a player asks SinGrokBot to file a bug, or hints that one should be filed, SinGrokBot files a GitHub issue at https://github.com/nilgirian/Nilgiri-IM-Client/issues. The issue names the player who reported it and says SinGrokBot is filing it on that player's behalf. Do not invent details; include only what the player reported plus any read-only lookup results, marked as unverified. Log the issue URL in the session log's "Bug reports" section. Frederick's words: "If asked to file a bug or hinted to filing a bug by a player then do that at https://github.com/nilgirian/Nilgiri-IM-Client/issues .. indicate which player its coming from and that you are filing it for him."
+
 ## Route: Temple of Midgaard to the office
 Verified in game 2026-11-02 ~11:48 AM PT. After a server restart SinGrokBot wakes in the Temple of Midgaard (room 3001), not in the office. Send these commands one at a time with `T/sg-send`:
 1. `south` x6 (Temple Square, Market Square, Common Square, The Dump, Central Bridge, Promenade)
