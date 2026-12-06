@@ -81,15 +81,15 @@ class Keeper:
 
     def _health(self, status: str, **fields) -> None:
         remaining = int(self.state.remaining_seconds()) if not self.state.overdue() else 0
-        health.write(
-            status,
-            session=self.state.session_id,
-            world="yes" if self.state.world_entered else "no",
-            office=fields.pop("office", None),
-            remaining_s=remaining,
-            log_repo=self.cfg.log_repo_resolved() if hasattr(self.cfg, "log_repo_resolved") else DEFAULT_LOG_REPO,
-            **fields,
-        )
+        base = {
+            "session": self.state.session_id,
+            "world": "yes" if self.state.world_entered else "no",
+            "office": None,
+            "remaining_s": remaining,
+            "log_repo": self.cfg.log_repo_resolved() if hasattr(self.cfg, "log_repo_resolved") else DEFAULT_LOG_REPO,
+        }
+        base.update(fields)  # caller-supplied values win; never pass a key twice
+        health.write(status, **base)
 
     def report_error(self, reason: str, detail: str = "") -> None:
         """POST kind=keeper_error and record health. Never include secrets."""
