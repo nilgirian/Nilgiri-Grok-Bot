@@ -41,3 +41,11 @@ Other commands:
 - `DEBUG-HOOK-SPEC.dropped.md` — record of a MUD-side hook Frederick declined (3 Dec 2026)
 
 Detection is regex on normal game output only. The keeper never sends `environment notell on`. It logs in as `SinGrokBot` only, reuses `tools/ssh_config`, and commits at most one log file, byte for byte, to the configured log repo.
+
+## Liveness and recovery (2026-12-06)
+
+- `who` is the link probe: the game must answer with its own `Visible players: N` footer (our own keystroke echo does not count). Two misses in a row (about 30 s) count as a dead link and trigger a reconnect, even if ssh still looks alive.
+- ssh runs with `ServerAliveInterval=15 ServerAliveCountMax=3`, so a dead TCP path ends the ssh process instead of hanging forever.
+- `out.log` is appended across `--resume`; the reader now starts after what is already in the file, so stale prompts are never matched.
+- Both passwords are redacted from `out.log` and `ts.log` as they are written.
+- Unit tests: `PYTHONPATH=keeper/src python3 -m unittest discover -s keeper/tests`.

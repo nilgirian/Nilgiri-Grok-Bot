@@ -28,6 +28,8 @@ class Config:
     outbox_poll_seconds: float = 0.25
     dry_parse_dir: str = str(paths.PUBLISHED_LOG_CACHE)
     require_webhook_for_live: bool = True
+    # Test-only: no webhook POSTs, no gossip/say, no publish. Set by --quiet-test.
+    quiet_test: bool = False
     log_repo: str = paths.DEFAULT_LOG_REPO
     log_branch: str = paths.DEFAULT_LOG_BRANCH
     log_dir: str = paths.DEFAULT_LOG_DIR

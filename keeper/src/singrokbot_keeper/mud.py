@@ -51,6 +51,9 @@ class Mud:
         self._stop = threading.Event()
         self._offset = 0
         self._hiding_sends = False
+        self._secrets: list[str] = []
+        self.eof = False
+        self.last_rx = 0.0  # monotonic time of the last byte received from the game
         run_dir.mkdir(parents=True, exist_ok=True)
         self.out_log.touch(exist_ok=True)
         self.ts_log.touch(exist_ok=True)
@@ -59,6 +62,9 @@ class Mud:
         if not data:
             return
         clean = data.replace("\r", "")
+        for sec in self._secrets:
+            if sec and sec in clean:
+                clean = clean.replace(sec, "[redacted]")
         now = time.strftime("%H:%M:%S")
         with self._lock:
             with self.out_log.open("a", encoding="utf-8", errors="replace") as f:
@@ -77,26 +83,36 @@ class Mud:
                 name = type(e).__name__
                 if name in {"TIMEOUT", "TIMEOUTException"}:
                     continue
-                if name in {"EOF", "ExceptionPexpect"} or self.child is None or not self.child.isalive():
+                if name in {"EOF", "ExceptionPexpect", "OSError"} or self.child is None or not self.child.isalive():
+                    self.eof = True
                     break
                 continue
             if not data:
                 continue
+            self.last_rx = time.monotonic()
             if isinstance(data, bytes):
                 data = data.decode("utf-8", "replace")
             self._stamp(data, incoming=True)
 
     def connected(self) -> bool:
-        return self.child is not None and self.child.isalive()
+        return self.child is not None and not self.eof and self.child.isalive()
 
     def start_ssh(self) -> None:
         import pexpect
 
         if not self.ssh_config.is_file():
             raise MudError(f"ssh_config missing: {self.ssh_config}")
-        cmd = f"ssh -F {self.ssh_config} {paths.SSH_HOST}"
+        # ServerAlive* makes ssh exit by itself when the TCP path dies, instead of hanging
+        # forever (the 2026-12-06 11:36 stall). out.log is appended across runs, so start
+        # reading after what is already there; otherwise _wait_for matches stale prompts.
+        opts = "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes -o ConnectTimeout=20"
+        cmd = f"ssh -F {self.ssh_config} {opts} {paths.SSH_HOST}"
+        self.eof = False
+        self.out_log.touch(exist_ok=True)
+        self._offset = self.out_log.stat().st_size
         self.child = pexpect.spawn(cmd, encoding="utf-8", codec_errors="replace", timeout=30)
         self.child.delaybeforesend = 0.05
+        self.last_rx = time.monotonic()
         self._stop.clear()
         self._reader = threading.Thread(target=self._reader_loop, name="mud-reader", daemon=True)
         self._reader.start()
@@ -130,6 +146,8 @@ class Mud:
             self._stamp(payload.replace("\r", "\n"), incoming=False)
         try:
             self.child.send(payload)
+        except OSError as e:
+            raise MudError(f"send failed: {type(e).__name__}") from e
         finally:
             if secret:
                 time.sleep(0.2)
@@ -137,20 +155,23 @@ class Mud:
 
     def login(self, *, ssh_password: str, game_password: str) -> str:
         """Return 'IN_WORLD' or 'IN_WORLD (reconnected)'. Never logs the passwords."""
+        self._secrets = [x for x in (ssh_password, game_password) if x]
         self.start_ssh()
         try:
             self._wait_for(r"(?i)password:", 20)
+            time.sleep(0.3)  # let ssh finish switching the tty to no-echo
             self.send(ssh_password, secret=True)
             self._wait_for(r"text color", 20)
             self.send("no")
             self._wait_for(r"wish to be known", 20)
             self.send(LOGIN_NAME)
             self._wait_for(r"What is the password", 15)
+            time.sleep(0.2)
             self.send(game_password, secret=True)
-            chunk = self._wait_for(r"PRESS RETURN|Reconnecting|Wrong password|[Ii]ncorrect", 15)
+            chunk = self._wait_for(r"PRESS RETURN|Reconnecting|You reconnect|Wrong password|[Ii]ncorrect", 15)
             if re.search(r"Wrong password|[Ii]ncorrect", chunk):
                 raise MudError("bad password")
-            reconnected = "Reconnecting" in chunk
+            reconnected = "Reconnecting" in chunk or "You reconnect" in chunk
             if not reconnected:
                 self.send("")
                 chunk2 = self._wait_for(r"Make your choice|Reconnecting|>", 15)
@@ -174,6 +195,29 @@ class Mud:
         data = self.out_log.read_bytes()[self._offset : sz].decode("utf-8", "replace")
         self._offset = sz
         return data
+
+    def probe(self, timeout: float = 12.0) -> str | None:
+        """Prove the link is live: send `who` and wait for the game's own answer.
+
+        Returns the new text containing the who listing, or None if the game did not
+        answer in time. Echo of our own keystrokes does not count: only the
+        'Visible players: N' footer does. The text is consumed (offset advanced).
+        """
+        start = self.out_log.stat().st_size
+        self.send("who")
+        end = time.time() + timeout
+        rx = re.compile(r"Visible players:\s*\d+")
+        while time.time() < end:
+            time.sleep(0.2)
+            chunk = self.out_log.read_bytes()[start:].decode("utf-8", "replace")
+            if rx.search(chunk):
+                time.sleep(0.2)
+                chunk = self.out_log.read_bytes()[start:].decode("utf-8", "replace")
+                self._offset = self.out_log.stat().st_size
+                return chunk
+            if not self.connected():
+                raise MudError("ssh disconnected during probe")
+        return None
 
     def look(self) -> str:
         before = self.out_log.stat().st_size

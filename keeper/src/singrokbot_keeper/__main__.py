@@ -67,6 +67,9 @@ def _require_live(cfg) -> None:
 
 def cmd_hours(args: argparse.Namespace) -> int:
     cfg = load()
+    cfg.quiet_test = bool(getattr(args, "quiet_test", False))
+    if cfg.quiet_test:
+        args.allow_unconfigured = True
     if not args.allow_unconfigured:
         _require_live(cfg)
     hours = float(args.hours)
@@ -98,6 +101,9 @@ def cmd_hours(args: argparse.Namespace) -> int:
 def cmd_resume(args: argparse.Namespace) -> int:
     """Manual only. The schedule must not call this to auto-restart a dead sitting."""
     cfg = load()
+    cfg.quiet_test = bool(getattr(args, "quiet_test", False))
+    if cfg.quiet_test:
+        args.allow_unconfigured = True
     if not getattr(args, "allow_unconfigured", False):
         _require_live(cfg)
     st = load_state()
@@ -185,6 +191,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-parse", action="store_true", help="run trigger regexes over published logs")
     p.add_argument("--check-outbox", action="store_true", help="run outbox validation unit checks")
     p.add_argument("--allow-unconfigured", action="store_true", help="allow a live start without a webhook (not for production)")
+    p.add_argument("--quiet-test", action="store_true",
+                   help="test only: log in and keep the link, but send no gossip/say/tells, make no webhook POSTs and do not publish")
     p.add_argument("paths", nargs="*", help="optional log dirs or files for --dry-parse")
     return p
 

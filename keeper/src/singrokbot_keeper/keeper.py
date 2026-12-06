@@ -12,7 +12,7 @@ from .config import Config
 from .detect import Trigger, classify_line, continuation
 from .logpack import pack_transcript
 from .mud import Mud, MudError, connection_lost, is_void, read_game_password
-from .outbox import Outbox, OutboxError
+from .outbox import Outbox, OutboxError, TellDeduper
 from .publish import publish, url_for, PublishError
 from . import status as health
 from .session_state import SessionState, format_pt, now_epoch, save, session_dir, session_id_from
@@ -74,6 +74,15 @@ class Keeper:
         self.recent_until: dict[str, float] = {}
         self.sticky_seconds = 480.0
         self.exit_note = "not yet"
+        self.last_probe_ok = time.time()
+        # Never repeat a tell's content to the same player in one sitting (also across --resume).
+        self.tell_dedupe = TellDeduper()
+        try:
+            for ev in load_jsonl(self.events_path):
+                if ev.get("type") == "reply" and ev.get("channel") == "tell" and ev.get("to"):
+                    self.tell_dedupe.remember(ev["to"], ev.get("text") or "")
+        except Exception:  # noqa: BLE001
+            pass
         self._game_password_present = False
 
     def _event(self, **obj) -> None:
@@ -107,13 +116,21 @@ class Keeper:
             "error": reason,
             "detail": detail,
         }
+        if self.cfg.quiet_test:
+            self._event(type="keeper_error_posted", ok=False, webhook="quiet-test: not posted")
+            return
         try:
             ok, note = post_event(self.cfg, payload)
             self._event(type="keeper_error_posted", ok=ok, webhook=note)
         except Exception as e:  # noqa: BLE001
             self._event(type="keeper_error_posted", ok=False, webhook=type(e).__name__)
 
+    SPEECH_CMDS = ("gossip ", "say ", "tell ", "shout ", "yell ", "whisper ", "emote ")
+
     def _send(self, text: str) -> None:
+        if self.cfg.quiet_test and text.lower().startswith(self.SPEECH_CMDS):
+            self._event(type="speech_suppressed", cmd=text.split(" ", 1)[0])
+            return
         self.mud.send(text)
         self.last_in_at = time.time()
 
@@ -152,6 +169,9 @@ class Keeper:
         }
 
     def _fire(self, payload: dict) -> bool:
+        if self.cfg.quiet_test:
+            self._event(type="wake_skipped", kind=payload.get("kind"), player=payload.get("player"), note="quiet-test")
+            return False
         if not self.gate.allow():
             self.gate.queue.append(payload)
             self._event(type="wake_queued", kind=payload.get("kind"))
@@ -165,6 +185,8 @@ class Keeper:
     def _flush_queue(self) -> None:
         while self.gate.queue and self.gate.allow():
             payload = self.gate.queue.pop(0)
+            if self.cfg.quiet_test:
+                continue
             ok, note = post_event(self.cfg, payload)
             self._event(type="wake", kind=payload.get("kind"), player=payload.get("player"),
                         text=payload.get("text") or "", webhook=note, ok=ok, queued=True)
@@ -178,12 +200,17 @@ class Keeper:
             "kind": "session_start",
             "player": "",
             "channel": "system",
-            "text": "Generate original arrival and farewell lines for this sitting. Write them to phrases_path (or the outbox as channel=phrases). Do not reuse a previous sitting's lines.",
+            "text": "Generate original arrival and farewell lines for this sitting. Write ONLY the phrases (to phrases_path or the outbox as channel=phrases). Do NOT send any tell, say or follow-up now: follow-ups arrive as their own wake. Do not reuse a previous sitting's lines.",
             "lines": [],
             "context": [],
+            # Dedupe fix (2026-12-06): the session_start run must not see who is online or
+            # who has pending follow-ups, or it delivers them and the followup wake repeats them.
+            "pending_followups": [],
+            "online": [],
+            "phrases_only": True,
         }
         self._fire(payload)
-        deadline = time.time() + self.cfg.phrases_wait_seconds
+        deadline = time.time() + (0.0 if self.cfg.quiet_test else self.cfg.phrases_wait_seconds)
         while time.time() < deadline:
             self._drain_outbox()
             if self.phrases_path.is_file():
@@ -332,6 +359,11 @@ class Keeper:
             except OutboxError as e:
                 self._event(type="outbox_rejected", error=str(e))
                 continue
+            if item.channel == "tell" and item.to:
+                if self.tell_dedupe.is_repeat(item.to, item.text):
+                    self._event(type="reply_deduped", channel="tell", to=item.to, text=item.text)
+                    continue
+                self.tell_dedupe.remember(item.to, item.text)
             for line in lines:
                 self._send(line)
                 time.sleep(0.4)
@@ -344,8 +376,16 @@ class Keeper:
             self._event(type="reply", channel=item.channel, to=item.to, text=item.text or item.command or "")
 
     def loop_until_deadline(self) -> None:
+        last_tick = time.time()
         while not self.state.overdue():
             try:
+                gap = time.time() - last_tick
+                if gap > 60:
+                    # The process (or the whole box) was frozen. The game may have timed us out
+                    # meanwhile, so probe right now instead of waiting for the next who poll.
+                    self._event(type="stall", seconds=int(gap))
+                    self.last_who_at = 0.0
+                last_tick = time.time()
                 chunk = self.mud.read_new()
                 if chunk:
                     self._ingest(chunk)
@@ -354,10 +394,8 @@ class Keeper:
                 self._flush_queue()
                 now = time.time()
                 if now - self.last_who_at >= self.cfg.who_poll_seconds:
-                    self._send("who")
                     self.last_who_at = now
-                    time.sleep(0.8)
-                    self._ingest(self.mud.read_new())
+                    self._poll_who()
                     self._check_followups(force_who=False)
                 if now - self.last_in_at >= self.cfg.keepalive_seconds:
                     self._send("look")
@@ -373,6 +411,20 @@ class Keeper:
             # Give a brief moment for a last outbox write.
             time.sleep(min(8.0, self.cfg.phrases_wait_seconds))
             self._drain_outbox()
+
+    def _poll_who(self) -> None:
+        """`who` doubles as the liveness probe. The game must answer with its own
+        'Visible players' footer; our own echo does not count. Two misses in a row
+        (~30s) means the link is dead even if ssh still looks alive."""
+        for attempt in (1, 2):
+            chunk = self.mud.probe(timeout=15.0)
+            self.last_in_at = time.time()
+            if chunk is not None:
+                self.last_probe_ok = time.time()
+                self._ingest(chunk)
+                return
+            self._event(type="probe_miss", attempt=attempt)
+        raise MudError("link dead: no answer to who")
 
     def _recover(self, why: str) -> None:
         self.drops.append(f"{format_pt()}: {why}")
@@ -424,6 +476,10 @@ class Keeper:
         dest_ts = self.sess_dir / "ts.log"
         if ts_log.is_file():
             dest_ts.write_bytes(ts_log.read_bytes())
+        if self.cfg.quiet_test:
+            self._event(type="quiet_test_exit", note=self.exit_note)
+            self._health("exited", world="no", office="no")
+            return {"path": "", "url": "", "commit": "", "exit": self.exit_note, "local_log": str(dest_ts)}
         packed = pack_transcript(dest_ts, password=game_password)
         body = render(
             session_id=self.state.session_id,

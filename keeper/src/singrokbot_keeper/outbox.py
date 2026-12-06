@@ -193,3 +193,54 @@ class Outbox:
                 results.append((None, s, str(e)))
         self._offset += consumed
         return results
+
+
+# --- per-sitting dedupe of tells (2026-12-06) -------------------------------------
+_STOP = frozenset("""a an and are as at be but by can for from has have he her him his i if in into is it its
+me my no not of on or our she so that the their them then there they this to up us was we were what when
+which who will with you your use until it's about got just also""".split())
+
+
+def _tokens(text: str) -> frozenset[str]:
+    words = re.findall(r"[a-z0-9']+", text.lower())
+    out = set()
+    for w in words:
+        w = w.strip("'")
+        if len(w) < 3 or w in _STOP:
+            continue
+        if w.endswith("s") and len(w) > 4:
+            w = w[:-1]
+        out.add(w)
+    return frozenset(out)
+
+
+class TellDeduper:
+    """Drop a tell to a player when it repeats what that player already got this sitting.
+
+    A tell counts as a repeat when at least `threshold` of the smaller message's content
+    words also appear in an earlier tell to the same player (overlap coefficient), or the
+    texts are identical. Recipient names are ignored in the comparison.
+    """
+
+    def __init__(self, threshold: float = 0.4):
+        self.threshold = threshold
+        self._sent: dict[str, list[frozenset[str]]] = {}
+
+    def remember(self, to: str, text: str) -> None:
+        self._sent.setdefault(to.lower(), []).append(_tokens(_strip_name(text, to)))
+
+    def is_repeat(self, to: str, text: str) -> bool:
+        new = _tokens(_strip_name(text, to))
+        if not new:
+            return False
+        for old in self._sent.get(to.lower(), []):
+            if not old:
+                continue
+            inter = len(new & old)
+            if inter / min(len(new), len(old)) >= self.threshold:
+                return True
+        return False
+
+
+def _strip_name(text: str, to: str) -> str:
+    return re.sub(rf"(?i)\b{re.escape(to)}\b[:,]?", " ", text)

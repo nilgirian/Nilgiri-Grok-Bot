@@ -126,3 +126,9 @@ When cutting over, **Nilgiri Grok Bot** should change only the schedule routine'
 The webhook routine above is separate from the schedule routine. A group trigger is not required: the schedule starts the process; the webhook wakes this prompt.
 
 Do not change either routine from a subagent. Nilgiri Grok Bot makes these edits when Frederick asks directly, after he agrees the first sitting can use the keeper.
+
+## Keeper changes of 2026-12-06 (routine-visible)
+
+- The `session_start` wake now has `phrases_only: true`, an empty `pending_followups` and an empty `online`. That run writes the phrases and nothing else: no tells, no follow-ups. Follow-ups arrive as their own `followup` wake.
+- The keeper drops a `tell` to a player when it repeats what that player already got this sitting (about 40% overlap of content words with an earlier tell, or an identical one). It logs `reply_deduped` in events.jsonl.
+- `run.sh --quiet-test` (with `--hours N` or `--resume`) logs in and keeps the link, but sends no gossip/say/tell, makes no webhook POSTs and does not publish. For testing only.
