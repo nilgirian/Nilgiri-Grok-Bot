@@ -162,14 +162,31 @@ class Outbox:
         self._offset = 0
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch(exist_ok=True)
-        # Persist the read offset so a --resume does not resend lines already sent (2026-12-12).
+        # Offset persistence (2026-12-12): the keeper state owns the offset.
         self._offset_path = path.with_name(path.name + ".offset")
+        self._on_offset = None
+
+    def set_start(self, saved: int | None, resume: bool) -> None:
+        """Fresh sitting: start at 0. Resume: start at the saved offset, or at the END of the
+        file when nothing is saved. A resume never starts from 0 by default."""
+        size = self.path.stat().st_size
+        if saved is not None and 0 <= saved <= size:
+            self._offset = saved
+        elif resume:
+            self._offset = size
+        else:
+            self._offset = 0
+
+    def _save_offset(self) -> None:
         try:
-            saved = int(self._offset_path.read_text().strip() or 0)
-            if 0 <= saved <= path.stat().st_size:
-                self._offset = saved
-        except (OSError, ValueError):
+            self._offset_path.write_text(str(self._offset))
+        except OSError:
             pass
+        if self._on_offset:
+            try:
+                self._on_offset(self._offset)
+            except Exception:
+                pass
 
     def append_raw(self, obj: dict) -> None:
         line = json.dumps(obj, ensure_ascii=False)
@@ -200,10 +217,7 @@ class Outbox:
             except OutboxError as e:
                 results.append((None, s, str(e)))
         self._offset += consumed
-        try:
-            self._offset_path.write_text(str(self._offset))
-        except OSError:
-            pass
+        self._save_offset()
         return results
 
 

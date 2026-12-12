@@ -151,7 +151,7 @@ def _run_live(cfg, st: SessionState, *, resume: bool) -> int:
 
     run_dir = paths.RUN_DIR
     run_dir.mkdir(parents=True, exist_ok=True)
-    k = Keeper(cfg, st, run_dir)
+    k = Keeper(cfg, st, run_dir, resume=resume)
     stopping = {"done": False}
 
     def _on_signal(signum, _frame):
