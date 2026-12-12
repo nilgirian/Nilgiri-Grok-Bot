@@ -47,13 +47,25 @@ class WakeGate:
 
 
 class Keeper:
-    def __init__(self, cfg: Config, state: SessionState, run_dir: Path):
+    def __init__(self, cfg: Config, state: SessionState, run_dir: Path, resume: bool = False):
         self.cfg = cfg
         self.state = state
         self.run_dir = run_dir
         self.sess_dir = session_dir(state.session_id)
         self.events_path = self.sess_dir / "events.jsonl"
         self.outbox = Outbox(run_dir / "outbox.jsonl", session_id=state.session_id)
+        self.outbox.set_start(state.outbox_offset, resume)
+        self.outbox._on_offset = self._save_outbox_offset
+        # Identical gossip/say/tell text is never sent twice in one sitting (persisted via events.jsonl).
+        self._sent_speech: set[str] = set()
+        try:
+            for ev in load_jsonl(self.events_path):
+                if ev.get("type") in {"reply", "arrival", "farewell", "reconnect_gossip"} and ev.get("text"):
+                    self._sent_speech.add(self._norm(str(ev["text"])))
+                if ev.get("type") == "reconnect_gossip":
+                    state.reconnect_gossip_sent = True
+        except Exception:  # noqa: BLE001
+            pass
         self.phrases_path = self.sess_dir / "phrases.json"
         self.mud = Mud(run_dir)
         self.gate = WakeGate(cfg.max_wakes_per_10_min)
@@ -127,7 +139,26 @@ class Keeper:
 
     SPEECH_CMDS = ("gossip ", "say ", "tell ", "shout ", "yell ", "whisper ", "emote ")
 
+    @staticmethod
+    def _norm(t: str) -> str:
+        return " ".join(t.lower().split())
+
+    def _save_outbox_offset(self, off: int) -> None:
+        self.state.outbox_offset = off
+        save(self.state)
+
     def _send(self, text: str) -> None:
+        low = text.lower()
+        if low.startswith(self.SPEECH_CMDS):
+            body = text.split(" ", 1)[1] if " " in text else ""
+            if low.startswith("tell ") and " " in body:
+                body = body.split(" ", 1)[1]
+            key = self._norm(body)
+            if key and key in self._sent_speech:
+                self._event(type="speech_deduped", cmd=text.split(" ", 1)[0], text=body)
+                return
+            if key:
+                self._sent_speech.add(key)
         if self.cfg.quiet_test and text.lower().startswith(self.SPEECH_CMDS):
             self._event(type="speech_suppressed", cmd=text.split(" ", 1)[0])
             return
@@ -446,7 +477,14 @@ class Keeper:
                 del gp
                 self._event(type="reconnect", status=status)
                 self._ensure_office()
-                self._send(f"gossip {phrases.RECONNECT}")
+                # RECONNECT gossip: at most once per sitting, only after a real unplanned drop.
+                if not self.state.reconnect_gossip_sent:
+                    self.state.reconnect_gossip_sent = True
+                    save(self.state)
+                    self._send(f"gossip {phrases.RECONNECT}")
+                    self._event(type="reconnect_gossip", text=phrases.RECONNECT)
+                else:
+                    self._event(type="reconnect_gossip_skipped", reason="already sent this sitting")
                 return
             except MudError as e:
                 self._event(type="reconnect_failed", why=str(e))

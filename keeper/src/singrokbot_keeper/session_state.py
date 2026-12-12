@@ -40,6 +40,8 @@ class SessionState:
     commit: str = ""
     last_who: list[str] | None = None
     followups_fired: list[str] | None = None
+    outbox_offset: int | None = None
+    reconnect_gossip_sent: bool = False
 
     def remaining_seconds(self) -> float:
         return max(0.0, self.deadline_epoch - now_epoch())

@@ -150,8 +150,11 @@ def classify_line(line: str, *, sin_names: set[str] | None = None) -> Trigger | 
         return None
     channel = _channel(sp.verb)
     tags: list[str] = []
+    # Any mention of the bot's name, anywhere in the line, counts as addressed
+    # ("thanks SinGrokBot", "what do you think, SinGrok?"). Frederick, 2026-12-12.
     mentioned = bool(
-        ADDRESSED.search(sp.text)
+        MENTION.search(sp.text)
+        or ADDRESSED.search(sp.text)
         or DIRECT_ADDRESS.search(sp.text)
         or ADDRESSED_CLAUSE.search(sp.text)
     )
@@ -178,6 +181,12 @@ def classify_line(line: str, *, sin_names: set[str] | None = None) -> Trigger | 
     if channel == "gossip" and is_gossip_question(sp.text):
         kind = "bug" if bug else "gossip_question"
         return Trigger(kind=kind, player=sp.who, channel="gossip", text=sp.text, line=raw, tags=tags)
+
+    # A question spoken in the room (say/ask/exclaim) without the name still wakes the bot:
+    # treat it as a mention so it always gets a reply. Frederick, 2026-12-12.
+    if channel == "say" and is_gossip_question(sp.text):
+        kind = "bug" if bug else "mention"
+        return Trigger(kind=kind, player=sp.who, channel=channel, text=sp.text, line=raw, tags=tags)
 
     if bug and channel in {"gossip", "say"} and mentioned:
         return Trigger(kind="bug", player=sp.who, channel=channel, text=sp.text, line=raw, tags=tags)

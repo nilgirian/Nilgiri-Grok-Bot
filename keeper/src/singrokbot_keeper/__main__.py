@@ -98,6 +98,34 @@ def cmd_hours(args: argparse.Namespace) -> int:
     return _run_live(cfg, st, resume=False)
 
 
+def cmd_stop(args: argparse.Namespace) -> int:
+    """Deliberately stop the running keeper without a keeper_error alert. Leaves --resume possible."""
+    import signal as _sig
+    import time as _time
+    st = load_state()
+    if st is None or not st.pid:
+        print("No keeper pid in saved state.")
+        return 1
+    pid = int(st.pid)
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        print(f"Keeper pid {pid} is not running.")
+        return 1
+    paths.RUN_DIR.mkdir(parents=True, exist_ok=True)
+    (paths.RUN_DIR / "deliberate-stop").write_text("1\n")
+    os.kill(pid, _sig.SIGTERM)
+    for _ in range(50):
+        _time.sleep(0.2)
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            print(f"Keeper pid {pid} stopped cleanly (no keeper_error). Resume with: run.sh --resume")
+            return 0
+    print(f"Keeper pid {pid} did not exit within 10 s.")
+    return 1
+
+
 def cmd_resume(args: argparse.Namespace) -> int:
     """Manual only. The schedule must not call this to auto-restart a dead sitting."""
     cfg = load()
@@ -123,7 +151,7 @@ def _run_live(cfg, st: SessionState, *, resume: bool) -> int:
 
     run_dir = paths.RUN_DIR
     run_dir.mkdir(parents=True, exist_ok=True)
-    k = Keeper(cfg, st, run_dir)
+    k = Keeper(cfg, st, run_dir, resume=resume)
     stopping = {"done": False}
 
     def _on_signal(signum, _frame):
@@ -131,10 +159,23 @@ def _run_live(cfg, st: SessionState, *, resume: bool) -> int:
             return
         stopping["done"] = True
         name = signal.Signals(signum).name
-        try:
-            k.report_error("interrupted", name)
-        except Exception:
-            pass
+        marker = run_dir / "deliberate-stop"
+        if marker.exists():
+            # Deliberate stop (run.sh --stop): clean and silent, no keeper_error. --resume still works.
+            try:
+                marker.unlink()
+            except OSError:
+                pass
+            try:
+                k._event(type="stopped", reason="deliberate", detail=name)
+                k._health("stopped", office=None)
+            except Exception:
+                pass
+        else:
+            try:
+                k.report_error("interrupted", name)
+            except Exception:
+                pass
         try:
             k.mud.close()
         except Exception:
@@ -187,6 +228,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--hours", type=float, nargs="?", const=3.0, default=None, metavar="N",
                    help="start a live sitting lasting N hours (default 3)")
     p.add_argument("--resume", action="store_true", help="manual resume only; the schedule must not auto-restart")
+    p.add_argument("--stop", action="store_true", help="deliberately stop the running keeper silently (no keeper_error); --resume can continue the sitting")
     p.add_argument("--status", action="store_true", help="print a one-line health status with no secrets")
     p.add_argument("--dry-parse", action="store_true", help="run trigger regexes over published logs")
     p.add_argument("--check-outbox", action="store_true", help="run outbox validation unit checks")
@@ -205,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_check_outbox(args)
     if args.status:
         return cmd_status(args)
+    if args.stop:
+        return cmd_stop(args)
     if args.resume:
         return cmd_resume(args)
     if args.hours is not None:
