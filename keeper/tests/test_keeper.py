@@ -190,3 +190,44 @@ class SpeechDedupeTests(unittest.TestCase):
             k2._send("say hi there")
             k2._send("gossip something new")
             self.assertEqual(sent2, ["gossip something new"])
+
+
+class PublishStdinTests(unittest.TestCase):
+    def test_large_log_is_sent_on_stdin_not_argv(self):
+        import base64, json, tempfile
+        from unittest import mock
+        from singrokbot_keeper import publish as pub
+
+        big = b"# log" + bytes([10]) + b"x" * 3_000_000
+        calls = []
+        state = {"published": False}
+
+        def fake_run(cmd, check=False, capture_output=True, input=None):
+            calls.append((list(cmd), input))
+            r = mock.Mock()
+            r.returncode = 0
+            r.stderr = b""
+            if "-X" in cmd:
+                state["published"] = True
+                r.stdout = json.dumps({"commit": {"sha": "abc123"}}).encode()
+            elif state["published"] and any("/contents/" in c for c in cmd):
+                r.stdout = json.dumps({"content": base64.b64encode(big).decode(), "sha": "f"}).encode()
+            elif any("/contents/" in c for c in cmd):
+                r.returncode = 1
+                r.stdout = b""
+            else:
+                r.stdout = json.dumps({"name": "main"}).encode()
+            return r
+
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "big.md"
+            f.write_bytes(big)
+            with mock.patch.object(pub.subprocess, "run", side_effect=fake_run):
+                sha = pub.publish(f, "big.md", "msg", repo="o/r", branch="main", directory="logs")
+        self.assertEqual(sha, "abc123")
+        put = [(c, i) for c, i in calls if "-X" in c]
+        self.assertEqual(len(put), 1)
+        cmd, inp = put[0]
+        self.assertIn("--input", cmd)
+        self.assertTrue(all(len(a) < 1000 for a in cmd))
+        self.assertEqual(base64.b64decode(json.loads(inp)["content"]), big)

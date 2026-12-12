@@ -19,8 +19,10 @@ class PublishError(RuntimeError):
     pass
 
 
-def _api(args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(["gh", "api", *args], check=False, capture_output=True)
+def _api(args: list[str], stdin: bytes | None = None) -> subprocess.CompletedProcess:
+    # Request bodies go on stdin (--input -), never on argv: a large base64 log on the
+    # command line failed with OSError [Errno 7] "Argument list too long" (2026-12-12).
+    return subprocess.run(["gh", "api", *args], check=False, capture_output=True, input=stdin)
 
 
 def repo_available(repo: str) -> tuple[bool, str]:
@@ -73,15 +75,14 @@ def publish(
         raise PublishError(f"{note}; log kept locally; not falling back to another repo or branch")
     body = log_path.read_bytes()
     content = base64.b64encode(body).decode("ascii")
-    fields = [
-        "-f", f"message={message}",
-        "-f", f"content={content}",
-        "-F", f"branch={branch}",
-    ]
+    payload: dict = {"message": message, "content": content, "branch": branch}
     sha = existing_sha(repo, directory, filename, branch)
     if sha:
-        fields.extend(["-f", f"sha={sha}"])
-    r = _api(["-X", "PUT", f"repos/{repo}/contents/{directory}/{filename}", *fields])
+        payload["sha"] = sha
+    r = _api(
+        ["-X", "PUT", f"repos/{repo}/contents/{directory}/{filename}", "--input", "-"],
+        stdin=json.dumps(payload).encode("utf-8"),
+    )
     if r.returncode != 0:
         err = r.stderr.decode("utf-8", "replace")
         raise PublishError(f"gh api PUT failed (exit {r.returncode}): {err[:500]}")
