@@ -162,6 +162,14 @@ class Outbox:
         self._offset = 0
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch(exist_ok=True)
+        # Persist the read offset so a --resume does not resend lines already sent (2026-12-12).
+        self._offset_path = path.with_name(path.name + ".offset")
+        try:
+            saved = int(self._offset_path.read_text().strip() or 0)
+            if 0 <= saved <= path.stat().st_size:
+                self._offset = saved
+        except (OSError, ValueError):
+            pass
 
     def append_raw(self, obj: dict) -> None:
         line = json.dumps(obj, ensure_ascii=False)
@@ -192,6 +200,10 @@ class Outbox:
             except OutboxError as e:
                 results.append((None, s, str(e)))
         self._offset += consumed
+        try:
+            self._offset_path.write_text(str(self._offset))
+        except OSError:
+            pass
         return results
 
 

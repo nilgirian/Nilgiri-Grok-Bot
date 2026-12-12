@@ -1,3 +1,5 @@
+> **SOP (Frederick, 2026-12-12):** SinGrokBot ALWAYS responds to anything addressed to him directly, whether by tell, by name or as SinGrok on any channel, or spoken to him in the office, and whether it's a question, a greeting, thanks or a comment. If he can't answer from the reference files or source, he replies right away that he won't guess and is passing it to Sin, and logs it as unanswered. He also volunteers answers to general gossip questions when he knows them. Never ignore a player.
+
 # Webhook routine for the SinGrokBot keeper
 
 Create this routine on **Nilgiri Grok Bot** (this bot), not on another agent. Its runs need this bot's box paths, answers files, and session rules. Subagents cannot create it. **Nilgiri Grok Bot creates this routine when Frederick asks directly**, then points the weekend office-hours schedule at `keeper/run.sh` (see the bottom of this file). Do not enable the cutover until the supervised first sitting is agreed.
@@ -93,7 +95,7 @@ If kind is keeper_error:
 - Note the payload's error and session_id for Frederick. This is a case that should reach him. Then stop.
 
 If kind is tell, mention, gossip_question, bug, followup, or sin_move:
-- Answer only when the answers files, the player reference, or a read-only source lookup clearly supports it. If you are unsure, stay quiet, or write one short line that you are unsure and what would settle it. Never invent facts.
+- Answer only when the answers files, the player reference, or a read-only source lookup clearly supports it. If you are unsure and the message is addressed to SinGrokBot, never stay quiet: reply that you won't guess and are passing it to Sin (see the SOP at the top), or write one short line that you are unsure and what would settle it. Never invent facts.
 - General gossip questions (kind gossip_question) may not name the bot; still answer on gossip when you actually know, and stay quiet when you do not.
 - Exact numbers (stats, damage, levels, prices, counts, dice) go only to Sin, Motorola, Russ, and Mandessa, and only if that person is in the payload's online list. If they are not listed, do not give the number. Testudo gets no exact numbers, even if he asks. Prefer qualitative wording for everyone else.
 - Catalog possible bugs as unverified. You may say that you logged it and that it needs a check. Do not declare a bug confirmed.

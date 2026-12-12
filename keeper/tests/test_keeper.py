@@ -64,3 +64,66 @@ class MudTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DetectAddressTests(unittest.TestCase):
+    def c(self, line):
+        from singrokbot_keeper.detect import classify_line
+        return classify_line(line)
+
+    def test_name_at_end_is_mention(self):
+        t = self.c('Ares gossips, "thanks SinGrokBot"')
+        self.assertIsNotNone(t); self.assertEqual(t.kind, "mention")
+
+    def test_name_in_middle_is_mention(self):
+        t = self.c('Jorg gossips, "what do you think, SinGrok?"')
+        self.assertIsNotNone(t); self.assertEqual(t.kind, "mention")
+
+    def test_name_in_say_comment_is_mention(self):
+        t = self.c('Muse says, "nice office you have, SinGrokBot."')
+        self.assertIsNotNone(t); self.assertEqual(t.kind, "mention")
+
+    def test_name_with_bug_is_bug(self):
+        t = self.c('Ares gossips, "that is broken, SinGrokBot"')
+        self.assertIsNotNone(t); self.assertEqual(t.kind, "bug")
+
+    def test_say_question_without_name_is_mention(self):
+        t = self.c('Muse asks, "how do I learn the strength spell?"')
+        self.assertIsNotNone(t); self.assertEqual(t.kind, "mention"); self.assertEqual(t.channel, "say")
+        t = self.c('Muse says, "where is the banker"')
+        self.assertIsNotNone(t); self.assertEqual(t.kind, "mention")
+
+    def test_say_statement_without_name_is_ignored(self):
+        self.assertIsNone(self.c('Muse says, "nice weather today."'))
+
+    def test_gossip_question_still_gossip_question(self):
+        t = self.c('Jorg gossips, "why would a newt kill another newt?"')
+        self.assertIsNotNone(t); self.assertEqual(t.kind, "gossip_question")
+
+    def test_self_echo_ignored(self):
+        self.assertIsNone(self.c('You gossip, "hello SinGrokBot fans, why not?"'))
+        self.assertIsNone(self.c('You say, "how are you?"'))
+
+    def test_noise_ignored(self):
+        self.assertIsNone(self.c('Auction gossips, "SinGrokBot bids on a sword?"'))
+
+
+class OutboxResumeTests(unittest.TestCase):
+    def test_resume_does_not_replay_sent_lines(self):
+        import tempfile, json
+        from singrokbot_keeper.outbox import Outbox
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "outbox.jsonl"
+            o = Outbox(p, session_id="s")
+            with p.open("a") as f:
+                f.write(json.dumps({"session_id": "s", "channel": "gossip", "text": "hello there"}) + chr(10))
+            self.assertEqual(len(o.read_new()), 1)
+            o2 = Outbox(p, session_id="s")  # simulates --resume
+            self.assertEqual(o2.read_new(), [])
+            with p.open("a") as f:
+                f.write(json.dumps({"session_id": "s", "channel": "gossip", "text": "second line"}) + chr(10))
+            self.assertEqual(len(o2.read_new()), 1)
+
+    def test_stop_flag_parsed(self):
+        from singrokbot_keeper.__main__ import build_parser
+        self.assertTrue(build_parser().parse_args(["--stop"]).stop)
