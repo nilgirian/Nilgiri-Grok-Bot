@@ -18,6 +18,7 @@ def render(
     still_pending: list[str],
     bugs: list[dict],
     drops: list[str],
+    bugs_md_lines: list[str] | None = None,
     exit_note: str,
     phrases: dict,
     used_fallback: bool,
@@ -48,11 +49,18 @@ def render(
         deliv = ["- None this session."]
     pending = ", ".join(still_pending) if still_pending else "none"
 
+    bugs_md_lines = list(bugs_md_lines or [])
     bug_lines = []
     for b in bugs:
         bug_lines.append(
             f"- UNVERIFIED, {b.get('player') or '?'}: {(b.get('text') or '')[:200]}"
         )
+    for line in bugs_md_lines:
+        line = line.strip()
+        if line and line.lstrip("- ").strip():
+            entry = line if line.startswith("- ") else f"- {line}"
+            if entry not in bug_lines:
+                bug_lines.append(entry)
     if not bug_lines:
         bug_lines = ["- None."]
 

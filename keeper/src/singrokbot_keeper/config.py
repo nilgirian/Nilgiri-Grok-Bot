@@ -25,6 +25,9 @@ class Config:
     keepalive_seconds: float = 420.0
     max_wakes_per_10_min: int = 8
     phrases_wait_seconds: float = 120.0
+    # A webhook wake for a player message with no valid outbox reply within this many
+    # seconds is flagged (wake_unanswered + one keeper_error POST). 0 disables.
+    reply_timeout_seconds: float = 120.0
     outbox_poll_seconds: float = 0.25
     dry_parse_dir: str = str(paths.PUBLISHED_LOG_CACHE)
     require_webhook_for_live: bool = True

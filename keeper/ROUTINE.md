@@ -134,3 +134,16 @@ Do not change either routine from a subagent. Nilgiri Grok Bot makes these edits
 - The `session_start` wake now has `phrases_only: true`, an empty `pending_followups` and an empty `online`. That run writes the phrases and nothing else: no tells, no follow-ups. Follow-ups arrive as their own `followup` wake.
 - The keeper drops a `tell` to a player when it repeats what that player already got this sitting (about 40% overlap of content words with an earlier tell, or an identical one). It logs `reply_deduped` in events.jsonl.
 - `run.sh --quiet-test` (with `--hours N` or `--resume`) logs in and keeps the link, but sends no gossip/say/tell, makes no webhook POSTs and does not publish. For testing only.
+
+## Unanswered wakes (2026-12-12)
+
+The keeper POSTs kind=keeper_error with error = wake_unanswered when a player-message wake got no valid outbox reply within 120 s, and error = outbox_rejected when malformed outbox lines were skipped. Both use the existing keeper_error filter entry, so no filter change is needed. The routine should note the player and text for Frederick; it must not send a duplicate reply if it already answered.
+
+### Echo wake_id (2026-12-12)
+
+Webhook payloads for player-message and followup wakes include "wake_id" (for example "w3"). When you write a reply to the outbox, copy that wake_id into the line so the keeper knows which wake was answered:
+
+{"session_id":"<id>","channel":"gossip","text":"...","wake_id":"w3"}
+{"session_id":"<id>","channel":"tell","to":"Ares","text":"...","wake_id":"w4"}
+
+wake_id is optional. Without it, a tell is matched to pending wakes by its "to" player, and a gossip or say line by the player name appearing in the text. A reply that names no player and has no wake_id clears nothing, so the wake may be flagged as unanswered.

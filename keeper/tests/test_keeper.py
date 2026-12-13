@@ -231,3 +231,166 @@ class PublishStdinTests(unittest.TestCase):
         self.assertIn("--input", cmd)
         self.assertTrue(all(len(a) < 1000 for a in cmd))
         self.assertEqual(base64.b64decode(json.loads(inp)["content"]), big)
+
+
+class UnansweredWakeTests(unittest.TestCase):
+    def _keeper(self, d):
+        from singrokbot_keeper import keeper as km, paths
+        from singrokbot_keeper.config import Config
+        from singrokbot_keeper.session_state import SessionState
+        import time
+        paths.SESSIONS_DIR = Path(d) / "sessions"
+        km.session_dir = lambda sid: _mk(paths.SESSIONS_DIR / sid)
+        run = Path(d) / "run"; run.mkdir(exist_ok=True)
+        st = SessionState(session_id="s2", login_epoch=time.time(), deadline_epoch=time.time() + 3600, hours=1, pid=1)
+        cfg = Config()
+        cfg.quiet_test = True  # never POST in tests
+        return km.Keeper(cfg, st, run, resume=False)
+
+    def _events(self, k):
+        import json
+        if not k.events_path.exists():
+            return []
+        return [json.loads(l) for l in k.events_path.read_text().splitlines() if l.strip()]
+
+    def test_unanswered_wake_flagged_once_and_logged(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            k._awaiting.append({"at": time.time() - 200, "kind": "mention", "player": "Bezos",
+                                "channel": "gossip", "text": "singrok have the protection spells been fixed?", "flagged": False})
+            k._check_unanswered()
+            k._check_unanswered()
+            ev = self._events(k)
+            self.assertEqual(sum(1 for e in ev if e["type"] == "wake_unanswered"), 1)
+            self.assertEqual(sum(1 for e in ev if e["type"] == "keeper_error" and e["reason"] == "wake_unanswered"), 1)
+            self.assertIn("Bezos", (k.sess_dir / "unanswered.md").read_text())
+
+    def test_reply_before_timeout_not_flagged(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            k._awaiting.append({"at": time.time() - 200, "kind": "mention", "player": "A", "channel": "gossip", "text": "q", "flagged": False})
+            k._mark_answered(_Item("gossip", "A, here is the answer"))
+            k._check_unanswered()
+            self.assertFalse(any(e["type"] == "wake_unanswered" for e in self._events(k)))
+
+    def test_late_reply_after_flag_does_not_resend_or_reflag(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            k._awaiting.append({"at": time.time() - 200, "kind": "tell", "player": "A", "channel": "tell", "text": "q", "flagged": False})
+            k._check_unanswered()
+            k._mark_answered(_Item("tell", "late answer", to="A"))
+            k._check_unanswered()
+            ev = self._events(k)
+            self.assertEqual(sum(1 for e in ev if e["type"] == "wake_unanswered"), 1)
+            self.assertEqual(sum(1 for e in ev if e["type"] == "wake_answered_late"), 1)
+            self.assertEqual(k._awaiting, [])
+
+    def test_rejected_burst_reported_once(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            for _ in range(5):
+                k._note_rejected("invalid JSON")
+            ev = self._events(k)
+            self.assertEqual(sum(1 for e in ev if e["type"] == "keeper_error" and e["reason"] == "outbox_rejected"), 1)
+
+
+def _mk(p):
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+class BugsMdSummaryTests(unittest.TestCase):
+    def _render(self, bugs, md):
+        from singrokbot_keeper.summary import render
+        return render(session_id="s", login_pt="a", exit_pt="b", deadline_pt="c", online=[], events=[],
+                      deliveries=[], still_pending=[], bugs=bugs, drops=[], exit_note="x", phrases={},
+                      used_fallback=False, bugs_md_lines=md)
+
+    def test_bugs_md_entries_appear(self):
+        out = self._render([], ["- Bezos (gossip): Miracle text shows (caster_hitpoints) - https://github.com/nilgirian/Nilgiri-IM-Client/issues/221"])
+        self.assertIn("issues/221", out)
+        self.assertNotIn("## Bug reports (unverified player observations)" + chr(10) + "- None.", out)
+
+    def test_none_when_empty(self):
+        out = self._render([], [])
+        self.assertIn("## Bug reports (unverified player observations)" + chr(10) + "- None.", out)
+
+
+class _Item:
+    def __init__(self, channel, text="", to=None, wake_id=None):
+        self.channel, self.text, self.to, self.wake_id = channel, text, to, wake_id
+
+
+class ReplyMatchingTests(unittest.TestCase):
+    def _keeper(self, d):
+        return UnansweredWakeTests._keeper(self, d)
+
+    def _events(self, k):
+        return UnansweredWakeTests._events(self, k)
+
+    def _two(self, k):
+        import time
+        t = time.time() - 200
+        k._awaiting.append({"at": t, "kind": "mention", "player": "Bezos", "players": ["Bezos"], "channel": "gossip", "text": "q1", "flagged": False, "wake_id": "w1"})
+        k._awaiting.append({"at": t, "kind": "mention", "player": "Prometheus", "players": ["Prometheus"], "channel": "gossip", "text": "q2", "flagged": False, "wake_id": "w2"})
+
+    def _flagged(self, k):
+        return sorted(e["player"] for e in self._events(k) if e["type"] == "wake_unanswered")
+
+    def test_two_open_one_answered_by_name_other_flagged(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            self._two(k)
+            k._mark_answered(_Item("gossip", "Bezos, here is your answer."))
+            k._check_unanswered()
+            self.assertEqual(self._flagged(k), ["Prometheus"])
+
+    def test_match_by_wake_id(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            self._two(k)
+            k._mark_answered(_Item("gossip", "no names here", wake_id="w2"))
+            k._check_unanswered()
+            self.assertEqual(self._flagged(k), ["Bezos"])
+
+    def test_tell_matches_recipient(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            self._two(k)
+            k._mark_answered(_Item("tell", "answer", to="prometheus"))
+            k._check_unanswered()
+            self.assertEqual(self._flagged(k), ["Bezos"])
+
+    def test_name_match_is_whole_word_and_case_insensitive(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            self._two(k)
+            k._mark_answered(_Item("say", "bezosian things"))  # not a whole-word match
+            k._mark_answered(_Item("say", "hello BEZOS"))
+            k._check_unanswered()
+            self.assertEqual(self._flagged(k), ["Prometheus"])
+
+    def test_unmatched_line_clears_nothing(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            self._two(k)
+            k._mark_answered(_Item("gossip", "Office hours continue."))
+            k._check_unanswered()
+            self.assertEqual(self._flagged(k), ["Bezos", "Prometheus"])
+
+    def test_outbox_accepts_wake_id(self):
+        import json
+        from singrokbot_keeper.outbox import parse_line
+        item = parse_line(json.dumps({"session_id": "s", "channel": "gossip", "text": "hi", "wake_id": "w3"}), session_id="s")
+        self.assertEqual(item.wake_id, "w3")
+        item = parse_line(json.dumps({"session_id": "s", "channel": "gossip", "text": "hi"}), session_id="s")
+        self.assertIsNone(item.wake_id)
