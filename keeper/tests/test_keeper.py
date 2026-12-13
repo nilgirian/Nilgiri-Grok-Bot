@@ -509,3 +509,171 @@ class BoxPauseTests(unittest.TestCase):
                 k._on_box_pause(1500.0)
             k._check_unanswered()
             self.assertFalse([e for e in self._events(k) if e["type"] == "wake_unanswered"])
+
+
+class SessionPhraseTests(unittest.TestCase):
+    """After --resume the farewell must use this sitting's phrases.json (2026-12-13)."""
+
+    PHRASES = {
+        "session_id": "s1",
+        "channel": "phrases",
+        "arrival": "SinGrokBot has wandered in, map in one hand and a lukewarm cup of tea in the other.",
+        "farewell_gossip": "SinGrokBot is closing the office, locking the door and pocketing the tea.",
+        "farewell_say": "Office is closed. Take care out there.",
+    }
+
+    def _setup(self, d, phrases):
+        import json
+        from singrokbot_keeper import paths
+        from unittest import mock
+        # Hard guard: a unit test must never publish.
+        guard = mock.patch("singrokbot_keeper.keeper.publish", side_effect=AssertionError("publish called from test"))
+        guard.start()
+        self.addCleanup(guard.stop)
+        k, sent, st = SpeechDedupeTests._keeper(self, d, resume=True)
+        # Keep phrase history and session state inside the temp dir, never the real var/.
+        from singrokbot_keeper import session_state
+        self._old = (paths.PHRASE_HISTORY, paths.STATE_DIR, session_state.paths.STATE_DIR)
+        paths.PHRASE_HISTORY = Path(d) / "phrase-history.txt"
+        paths.STATE_DIR = Path(d) / "state"
+        session_state.paths.STATE_DIR = Path(d) / "state"
+        self._ss = session_state
+        from singrokbot_keeper import status as status_mod
+        self._status = status_mod
+        self._old_status = status_mod.STATUS_PATH
+        status_mod.STATUS_PATH = Path(d) / "state" / "status.json"
+        if phrases is not None:
+            k.phrases_path.write_text(phrases if isinstance(phrases, str) else json.dumps(phrases))
+        return k, sent, st
+
+    def _teardown(self):
+        from singrokbot_keeper import paths
+        paths.PHRASE_HISTORY, paths.STATE_DIR, self._ss.paths.STATE_DIR = self._old
+        self._status.STATUS_PATH = self._old_status
+
+    def test_start_remembers_then_reload_keeps_session_lines(self):
+        import tempfile
+        from singrokbot_keeper import phrases
+        with tempfile.TemporaryDirectory() as d:
+            k, _, _ = self._setup(d, self.PHRASES)
+            try:
+                first = phrases.load_phrases(k.phrases_path)  # session start: records history
+                self.assertEqual(first["farewell_gossip"], self.PHRASES["farewell_gossip"])
+                # The old resume path re-ran load_phrases, which saw the lines in history:
+                again = phrases.load_phrases(k.phrases_path)
+                self.assertEqual(again["farewell_gossip"], phrases.FALLBACK_FAREWELL_GOSSIP)
+                reloaded = phrases.reload_session_phrases(k.phrases_path)
+                self.assertEqual(reloaded["arrival"], self.PHRASES["arrival"])
+                self.assertEqual(reloaded["farewell_gossip"], self.PHRASES["farewell_gossip"])
+                self.assertEqual(reloaded["farewell_say"], self.PHRASES["farewell_say"])
+                self.assertFalse(reloaded["used_fallback"])
+            finally:
+                self._teardown()
+
+    def test_farewell_after_resume_uses_phrases_json(self):
+        import tempfile
+        from singrokbot_keeper import phrases
+        with tempfile.TemporaryDirectory() as d:
+            k, sent, st = self._setup(d, self.PHRASES)
+            calls = []
+            k._send = lambda t: calls.append(t)
+            k.mud.exit_cleanly = lambda: "connection closed"
+            try:
+                phrases.load_phrases(k.phrases_path)  # session start remembered the lines
+                self.assertEqual(k.phrase_set, {})  # fresh process after --resume
+                k.cfg.quiet_test = True  # never publish from a unit test
+                k.mud.connected = lambda: True
+                k.exit_and_publish(game_password=None)
+                self.assertEqual(k.phrase_set["farewell_gossip"], self.PHRASES["farewell_gossip"])
+                self.assertEqual(k.phrase_set["farewell_say"], self.PHRASES["farewell_say"])
+                self.assertFalse(k.used_fallback)
+                self.assertIn("gossip " + self.PHRASES["farewell_gossip"], calls)
+                self.assertIn("say " + self.PHRASES["farewell_say"], calls)
+                self.assertFalse([c for c in calls if phrases.FALLBACK_FAREWELL_GOSSIP in c])
+            finally:
+                self._teardown()
+
+    def test_resume_with_missing_phrases_falls_back(self):
+        import tempfile
+        from singrokbot_keeper import phrases
+        with tempfile.TemporaryDirectory() as d:
+            k, sent, st = self._setup(d, None)
+            try:
+                r = phrases.reload_session_phrases(k.phrases_path)
+                self.assertEqual(r["source"], "missing")
+                self.assertEqual(r["farewell_gossip"], phrases.FALLBACK_FAREWELL_GOSSIP)
+                self.assertEqual(r["farewell_say"], phrases.FALLBACK_FAREWELL_SAY)
+                k.cfg.quiet_test = True  # never publish from a unit test
+                k.mud.connected = lambda: True
+                k.exit_and_publish(game_password=None)
+                self.assertEqual(k.phrase_set["farewell_gossip"], phrases.FALLBACK_FAREWELL_GOSSIP)
+            finally:
+                self._teardown()
+
+    def test_resume_with_invalid_phrases_falls_back(self):
+        import tempfile
+        from singrokbot_keeper import phrases
+        with tempfile.TemporaryDirectory() as d:
+            k, sent, st = self._setup(d, "{not json")
+            try:
+                r = phrases.reload_session_phrases(k.phrases_path)
+                self.assertEqual(r["farewell_gossip"], phrases.FALLBACK_FAREWELL_GOSSIP)
+                self.assertTrue(r["used_fallback"])
+            finally:
+                self._teardown()
+
+    def test_missing_file_keeps_lines_already_held(self):
+        import tempfile
+        from singrokbot_keeper import phrases
+        with tempfile.TemporaryDirectory() as d:
+            k, sent, st = self._setup(d, None)
+            try:
+                r = phrases.reload_session_phrases(k.phrases_path, dict(self.PHRASES))
+                self.assertEqual(r["farewell_gossip"], self.PHRASES["farewell_gossip"])
+            finally:
+                self._teardown()
+
+    def test_resume_branch_never_sends_arrival_and_uses_reload(self):
+        import inspect
+        from singrokbot_keeper import __main__ as m
+        src = inspect.getsource(m._run_live)
+        resume_branch = src.split("if not resume or not st.phrases_ready:", 1)[1].split("\n        else:", 1)[1].split("k.loop_until_deadline", 1)[0]
+        self.assertIn("reload_session_phrases", resume_branch)
+        self.assertNotIn("load_phrases(", resume_branch)
+        self.assertNotIn("arrival", resume_branch)
+        self.assertNotIn("session_start_wake", resume_branch)
+
+
+class SinGossipTests(unittest.TestCase):
+    """Any gossip from Sin counts as addressed to SinGrokBot (Frederick, 2026-12-13)."""
+
+    def test_sin_gossip_without_name_is_mention(self):
+        from singrokbot_keeper.detect import classify_line
+        t = classify_line('Sin gossips, "I was wondering if you were still with us and able to respond"')
+        self.assertIsNotNone(t)
+        self.assertEqual((t.kind, t.player, t.channel), ("mention", "Sin", "gossip"))
+        self.assertTrue(t.addressed())
+
+    def test_sin_gossip_with_prompt_prefix(self):
+        from singrokbot_keeper.detect import classify_line
+        t = classify_line('<30h 100m 97v> [13:04:00] Sin gossips, "still there?"')
+        self.assertEqual((t.kind, t.player, t.channel), ("mention", "Sin", "gossip"))
+
+    def test_names_starting_with_sin_do_not_match(self):
+        from singrokbot_keeper.detect import classify_line
+        self.assertIsNone(classify_line('SinMuseBot gossips, "hello everyone"'))
+        self.assertIsNone(classify_line('SinGrokBot gossips, "hello everyone"'))
+        self.assertIsNone(classify_line('Sinclair gossips, "hello everyone"'))
+
+    def test_own_gossip_never_triggers(self):
+        from singrokbot_keeper.detect import classify_line
+        self.assertIsNone(classify_line('You gossip, "I was wondering if you were still with us"'))
+
+    def test_other_players_statement_still_ignored(self):
+        from singrokbot_keeper.detect import classify_line
+        self.assertIsNone(classify_line('Bezos gossips, "nice weather today"'))
+
+    def test_sin_movement_gossip_stays_sin_move(self):
+        from singrokbot_keeper.detect import classify_line
+        t = classify_line('Sin gossips, "north"')
+        self.assertEqual(t.kind, "sin_move")

@@ -196,8 +196,11 @@ def _run_live(cfg, st: SessionState, *, resume: bool) -> int:
         else:
             from . import phrases as phrases_mod
 
-            k.phrase_set = phrases_mod.load_phrases(k.phrases_path)
+            # This sitting's own lines are already in the phrase history, so reload them
+            # without the history check (load_phrases would swap them for the fallbacks).
+            k.phrase_set = phrases_mod.reload_session_phrases(k.phrases_path, k.phrase_set)
             k.used_fallback = bool(k.phrase_set.get("used_fallback"))
+            k._event(type="phrases_reloaded", source=k.phrase_set.get("source"), fallback=k.used_fallback)
         k.loop_until_deadline()
         result = k.exit_and_publish(game_password=game_pw)
         game_pw = ""

@@ -171,8 +171,14 @@ def classify_line(line: str, *, sin_names: set[str] | None = None) -> Trigger | 
         kind = "bug" if bug else "tell"
         return Trigger(kind=kind, player=sp.who, channel="tell", text=sp.text, line=raw, tags=tags)
 
-    if mentioned:
+    # Any gossip from Sin (exactly "Sin") counts as addressed to SinGrokBot, even without
+    # his name (Frederick, 2026-12-13). SinMuseBot and SinGrokBot do not match.
+    sin_gossip = channel == "gossip" and sp.who.strip().lower() == "sin"
+
+    if mentioned or sin_gossip:
         kind = "bug" if bug else "mention"
+        if sin_gossip and not mentioned:
+            tags.append("sin_gossip")
         return Trigger(kind=kind, player=sp.who, channel=channel, text=sp.text, line=raw, tags=tags)
 
     # Mentions *about* the bot later in someone else's sentence still match MENTION.

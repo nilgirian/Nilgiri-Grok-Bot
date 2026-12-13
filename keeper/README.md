@@ -72,3 +72,8 @@ A valid reply clears only the wake(s) it answers, not every pending wake.
 
 ## Box freezes (2026-12-13)
 The sandbox box can be frozen as a whole for 5-33 minutes (sand-host logs "box pause detected"). The keeper, its ssh child and the game link all stop, so the character ends up linkdead and the clock jumps. The keeper logs a stall and a box_pause event (link_alive true/false), shifts pending-wake timers by the freeze length so they are not called unanswered, probes once for 8 s and reconnects at once if the link is dead. A freeze of pause_alert_seconds (default 120, 0 disables) or more also posts one keeper_error box_paused. A freeze during a who probe restarts that probe's wait instead of counting a miss. The keeper cannot prevent a freeze; keep the box awake (an active agent run or open shell call) during a sitting.
+
+## Resume phrases and Sin gossip (2026-12-13)
+
+- `--resume` reloads this sitting's `var/sessions/<id>/phrases.json` without the phrase-history check, and the farewell reloads it again before it goes out. The sitting's own lines were added to the history at session start, so the old reload treated them as reused and swapped in the plain fallback farewell. The fallback is used only when the file is missing or invalid. Resume still never re-sends the arrival line.
+- Any gossip from Sin (exactly the player `Sin`, not `SinMuseBot` or `SinGrokBot`) wakes the bot as kind `mention` on channel gossip, even when it doesn't name SinGrokBot. SinGrokBot's own gossip never triggers.

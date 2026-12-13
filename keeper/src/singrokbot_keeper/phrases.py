@@ -45,19 +45,28 @@ def is_new(line: str, path: Path | None = None) -> bool:
     return _norm(line) not in history_set(path)
 
 
-def load_phrases(path: Path, history: Path | None = None) -> dict[str, str]:
-    """Load a phrases file. Fall back per field if missing or previously used."""
-    data = {}
+def _read(path: Path) -> dict:
     if path.is_file():
         try:
             obj = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(obj, dict):
-                data = obj
-        except (json.JSONDecodeError, OSError):
-            data = {}
+                return obj
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            return {}
+    return {}
+
+
+def _fields(data: dict) -> tuple[str, str, str]:
     arrival = str(data.get("arrival") or "").strip()
     fg = str(data.get("farewell_gossip") or "").strip()
     fs = str(data.get("farewell_say") or fg or "").strip()
+    return arrival, fg, fs
+
+
+def load_phrases(path: Path, history: Path | None = None) -> dict[str, str]:
+    """Load a phrases file. Fall back per field if missing or previously used."""
+    data = _read(path)
+    arrival, fg, fs = _fields(data)
     used_fallback = False
     if not is_new(arrival, history):
         arrival = FALLBACK_ARRIVAL
@@ -75,5 +84,37 @@ def load_phrases(path: Path, history: Path | None = None) -> dict[str, str]:
         "farewell_gossip": fg,
         "farewell_say": fs,
         "used_fallback": used_fallback,
+        "source": "file" if data else "missing",
+    }
+
+
+def reload_session_phrases(path: Path, previous: dict | None = None) -> dict:
+    """Reload this sitting's own phrases (after --resume, or before the farewell).
+
+    Unlike load_phrases, the sitting's own lines are already in the phrase history
+    (they were remembered at session start), so history is not consulted here and
+    nothing is remembered again. Per field: use the file's line if valid; otherwise
+    keep the line already held for this sitting (previous); otherwise the fallback.
+    """
+    data = _read(path)
+    prev = previous or {}
+    arrival, fg, fs = _fields(data)
+
+    def pick(value: str, key: str, fallback: str) -> tuple[str, bool]:
+        if value:
+            return value, False
+        kept = str(prev.get(key) or "").strip()
+        if kept:
+            return kept, kept == fallback
+        return fallback, True
+
+    arrival, fa = pick(arrival, "arrival", FALLBACK_ARRIVAL)
+    fg, ff = pick(fg, "farewell_gossip", FALLBACK_FAREWELL_GOSSIP)
+    fs, ffs = pick(fs, "farewell_say", FALLBACK_FAREWELL_SAY)
+    return {
+        "arrival": arrival,
+        "farewell_gossip": fg,
+        "farewell_say": fs,
+        "used_fallback": ff or ffs,
         "source": "file" if data else "missing",
     }

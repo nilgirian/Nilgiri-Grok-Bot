@@ -661,8 +661,14 @@ class Keeper:
     def exit_and_publish(self, game_password: str | None) -> dict:
         self.state.exit_started = True
         save(self.state)
-        fg = (self.phrase_set or {}).get("farewell_gossip") or phrases.FALLBACK_FAREWELL_GOSSIP
-        fs = (self.phrase_set or {}).get("farewell_say") or phrases.FALLBACK_FAREWELL_SAY
+        # Always prefer this sitting's phrases.json (e.g. after --resume); fall back only if missing/invalid.
+        self.phrase_set = phrases.reload_session_phrases(self.phrases_path, self.phrase_set)
+        if self.phrase_set.get("source") == "file":
+            self.used_fallback = bool(self.phrase_set.get("used_fallback"))
+        else:
+            self.used_fallback = bool(self.used_fallback or self.phrase_set.get("used_fallback"))
+        fg = self.phrase_set.get("farewell_gossip") or phrases.FALLBACK_FAREWELL_GOSSIP
+        fs = self.phrase_set.get("farewell_say") or phrases.FALLBACK_FAREWELL_SAY
         if self.mud.connected():
             try:
                 self._send(f"gossip {fg}")
