@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections import deque
 from pathlib import Path
@@ -286,10 +287,13 @@ class Keeper:
                     "lines": [],
                     "context": list(self._context),
                 }
+                wid = self._new_wake_id()
+                payload["wake_id"] = wid
                 self._fire(payload)
                 self._awaiting.append({
                     "at": time.time(), "kind": "followup", "player": online_l[name.lower()],
-                    "channel": "tell", "text": payload["text"], "flagged": False,
+                    "players": [online_l[name.lower()]],
+                    "channel": "tell", "text": payload["text"], "flagged": False, "wake_id": wid,
                 })
 
     def _ingest(self, chunk: str) -> None:
@@ -375,12 +379,15 @@ class Keeper:
                 {"kind": t.kind, "player": t.player, "channel": t.channel, "text": t.text} for t in batch
             ],
         }
-        self._fire(payload)
         if head.kind in self.REPLY_KINDS:
+            wid = self._new_wake_id()
+            payload["wake_id"] = wid
             self._awaiting.append({
                 "at": time.time(), "kind": head.kind, "player": head.player,
-                "channel": head.channel, "text": head.text, "flagged": False,
+                "players": sorted({t.player for t in batch}),
+                "channel": head.channel, "text": head.text, "flagged": False, "wake_id": wid,
             })
+        self._fire(payload)
 
     def _bugs_md_lines(self) -> list[str]:
         p = self.sess_dir / "bugs.md"
@@ -389,14 +396,40 @@ class Keeper:
         except OSError:
             return []
 
-    def _mark_answered(self) -> None:
-        """A valid reply line answers the wakes that were waiting. Late replies are still
-        sent normally (subject to the identical-text dedupe); they are never sent twice."""
-        if self._awaiting:
-            late = [w for w in self._awaiting if w["flagged"]]
-            for w in late:
+    def _new_wake_id(self) -> str:
+        self._wake_seq = getattr(self, "_wake_seq", 0) + 1
+        return f"w{self._wake_seq}"
+
+    def _mark_answered(self, item=None) -> None:
+        """A valid reply line clears only the wake(s) it answers.
+
+        - If the line carries wake_id, it clears exactly the pending wake with that id.
+        - Otherwise a tell clears pending wakes whose player is the tell's recipient.
+        - Otherwise a gossip or say line clears pending wakes whose player name appears
+          in the text as a whole word (case-insensitive).
+        - A line that matches no pending wake clears nothing.
+        Late replies are still sent normally (subject to the identical-text dedupe)."""
+        if not self._awaiting or item is None:
+            return
+        matched = []
+        wid = getattr(item, "wake_id", None)
+        if wid:
+            matched = [w for w in self._awaiting if w.get("wake_id") == wid]
+        elif item.channel == "tell" and item.to:
+            matched = [w for w in self._awaiting
+                       if any(p.lower() == item.to.lower() for p in w.get("players") or [w["player"]])]
+        elif item.channel in {"gossip", "say"}:
+            text = item.text or ""
+            for w in self._awaiting:
+                for p in w.get("players") or [w["player"]]:
+                    if p and re.search(r"(?<!\w)" + re.escape(p) + r"(?!\w)", text, re.I):
+                        matched.append(w)
+                        break
+        for w in matched:
+            if w["flagged"]:
                 self._event(type="wake_answered_late", kind=w["kind"], player=w["player"], text=w["text"])
-            self._awaiting = []
+        ids = {id(w) for w in matched}
+        self._awaiting = [w for w in self._awaiting if id(w) not in ids]
 
     def _append_unanswered(self, line: str) -> None:
         try:
@@ -501,7 +534,7 @@ class Keeper:
                     self.deliveries.append({"player": item.to, "when_pt": when, "note": "tell from routine"})
             self._event(type="reply", channel=item.channel, to=item.to, text=item.text or item.command or "")
             if item.channel in {"gossip", "say", "tell"}:
-                self._mark_answered()
+                self._mark_answered(item)
 
     def loop_until_deadline(self) -> None:
         last_tick = time.time()

@@ -271,7 +271,7 @@ class UnansweredWakeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             k = self._keeper(d)
             k._awaiting.append({"at": time.time() - 200, "kind": "mention", "player": "A", "channel": "gossip", "text": "q", "flagged": False})
-            k._mark_answered()
+            k._mark_answered(_Item("gossip", "A, here is the answer"))
             k._check_unanswered()
             self.assertFalse(any(e["type"] == "wake_unanswered" for e in self._events(k)))
 
@@ -281,7 +281,7 @@ class UnansweredWakeTests(unittest.TestCase):
             k = self._keeper(d)
             k._awaiting.append({"at": time.time() - 200, "kind": "tell", "player": "A", "channel": "tell", "text": "q", "flagged": False})
             k._check_unanswered()
-            k._mark_answered()
+            k._mark_answered(_Item("tell", "late answer", to="A"))
             k._check_unanswered()
             ev = self._events(k)
             self.assertEqual(sum(1 for e in ev if e["type"] == "wake_unanswered"), 1)
@@ -318,3 +318,79 @@ class BugsMdSummaryTests(unittest.TestCase):
     def test_none_when_empty(self):
         out = self._render([], [])
         self.assertIn("## Bug reports (unverified player observations)" + chr(10) + "- None.", out)
+
+
+class _Item:
+    def __init__(self, channel, text="", to=None, wake_id=None):
+        self.channel, self.text, self.to, self.wake_id = channel, text, to, wake_id
+
+
+class ReplyMatchingTests(unittest.TestCase):
+    def _keeper(self, d):
+        return UnansweredWakeTests._keeper(self, d)
+
+    def _events(self, k):
+        return UnansweredWakeTests._events(self, k)
+
+    def _two(self, k):
+        import time
+        t = time.time() - 200
+        k._awaiting.append({"at": t, "kind": "mention", "player": "Bezos", "players": ["Bezos"], "channel": "gossip", "text": "q1", "flagged": False, "wake_id": "w1"})
+        k._awaiting.append({"at": t, "kind": "mention", "player": "Prometheus", "players": ["Prometheus"], "channel": "gossip", "text": "q2", "flagged": False, "wake_id": "w2"})
+
+    def _flagged(self, k):
+        return sorted(e["player"] for e in self._events(k) if e["type"] == "wake_unanswered")
+
+    def test_two_open_one_answered_by_name_other_flagged(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            self._two(k)
+            k._mark_answered(_Item("gossip", "Bezos, here is your answer."))
+            k._check_unanswered()
+            self.assertEqual(self._flagged(k), ["Prometheus"])
+
+    def test_match_by_wake_id(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            self._two(k)
+            k._mark_answered(_Item("gossip", "no names here", wake_id="w2"))
+            k._check_unanswered()
+            self.assertEqual(self._flagged(k), ["Bezos"])
+
+    def test_tell_matches_recipient(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            self._two(k)
+            k._mark_answered(_Item("tell", "answer", to="prometheus"))
+            k._check_unanswered()
+            self.assertEqual(self._flagged(k), ["Bezos"])
+
+    def test_name_match_is_whole_word_and_case_insensitive(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            self._two(k)
+            k._mark_answered(_Item("say", "bezosian things"))  # not a whole-word match
+            k._mark_answered(_Item("say", "hello BEZOS"))
+            k._check_unanswered()
+            self.assertEqual(self._flagged(k), ["Prometheus"])
+
+    def test_unmatched_line_clears_nothing(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            self._two(k)
+            k._mark_answered(_Item("gossip", "Office hours continue."))
+            k._check_unanswered()
+            self.assertEqual(self._flagged(k), ["Bezos", "Prometheus"])
+
+    def test_outbox_accepts_wake_id(self):
+        import json
+        from singrokbot_keeper.outbox import parse_line
+        item = parse_line(json.dumps({"session_id": "s", "channel": "gossip", "text": "hi", "wake_id": "w3"}), session_id="s")
+        self.assertEqual(item.wake_id, "w3")
+        item = parse_line(json.dumps({"session_id": "s", "channel": "gossip", "text": "hi"}), session_id="s")
+        self.assertIsNone(item.wake_id)

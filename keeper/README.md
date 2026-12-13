@@ -61,3 +61,11 @@ Detection is regex on normal game output only. The keeper never sends `environme
 - A reply that arrives after the flag is still sent normally (identical-text dedupe still applies) and is logged as wake_answered_late. It is never sent twice.
 - Malformed outbox lines (outbox_rejected) POST one keeper_error (reason outbox_rejected) per burst, at most once per 60 s.
 - The published log's "Bug reports" section now also includes the lines of var/sessions/<id>/bugs.md (player and issue URL as written there).
+
+### Reply matching (tightened 2026-12-12)
+
+A valid reply clears only the wake(s) it answers, not every pending wake.
+- Each player-message wake (and followup wake) gets a short wake_id (w1, w2, ...) that is included in the webhook payload as "wake_id".
+- An outbox line may carry an optional "wake_id"; it then clears exactly that pending wake.
+- Without wake_id: a tell clears pending wakes whose player equals its "to" (case-insensitive). A gossip or say line clears pending wakes whose player name appears in the text as a whole word (case-insensitive). A batched wake matches any player in its batch.
+- A line that matches no pending wake clears nothing. There is no ack_all.

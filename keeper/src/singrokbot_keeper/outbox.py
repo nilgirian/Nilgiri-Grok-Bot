@@ -62,6 +62,7 @@ class OutboxItem:
     farewell_gossip: str | None = None
     farewell_say: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
+    wake_id: str | None = None
 
     def game_lines(self) -> list[str]:
         """Commands to send in-game. Empty for phrases."""
@@ -141,7 +142,11 @@ def validate(obj: Any, *, session_id: str | None = None) -> OutboxItem:
         to = None
     # Force split now so overlong text fails closed.
     split_text(text)
-    return OutboxItem(channel=channel, text=text.strip(), to=to, session_id=obj.get("session_id"), raw=obj)
+    wid = obj.get("wake_id")
+    if wid is not None and not isinstance(wid, (str, int)):
+        raise OutboxError("wake_id must be a string")
+    return OutboxItem(channel=channel, text=text.strip(), to=to, session_id=obj.get("session_id"), raw=obj,
+                      wake_id=(str(wid).strip() or None) if wid is not None else None)
 
 
 def parse_line(line: str, *, session_id: str | None = None) -> OutboxItem:
