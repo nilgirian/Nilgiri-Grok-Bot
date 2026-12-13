@@ -19,6 +19,14 @@ class MudError(RuntimeError):
     pass
 
 
+def clock_jumped(prev_wall: float, prev_mono: float, wall: float, mono: float, limit: float = 5.0) -> bool:
+    """True if the process was frozen between two samples taken a fraction of a second apart.
+
+    A frozen box moves the wall clock, the monotonic clock, or both (observed: sand-host logs
+    show all three cases), so any of them jumping past limit counts."""
+    return (wall - prev_wall) > limit or (mono - prev_mono) > limit or abs((wall - prev_wall) - (mono - prev_mono)) > limit
+
+
 def parse_game_password(text: str) -> str:
     """Same rules as tools/sg-login: a 'pass... =' line, else the first line."""
     pw = ""
@@ -53,6 +61,7 @@ class Mud:
         self._hiding_sends = False
         self._secrets: list[str] = []
         self.eof = False
+        self.paused_in_probe = False  # set when a probe saw the box freeze
         self.last_rx = 0.0  # monotonic time of the last byte received from the game
         run_dir.mkdir(parents=True, exist_ok=True)
         self.out_log.touch(exist_ok=True)
@@ -207,8 +216,16 @@ class Mud:
         self.send("who")
         end = time.time() + timeout
         rx = re.compile(r"Visible players:\s*\d+")
+        prev_wall, prev_mono = time.time(), time.monotonic()
         while time.time() < end:
             time.sleep(0.2)
+            wall, mono = time.time(), time.monotonic()
+            if clock_jumped(prev_wall, prev_mono, wall, mono):
+                # The box was frozen mid-probe. The elapsed time says nothing about the link, so
+                # give the game a fresh full window instead of counting a miss (2026-12-13).
+                self.paused_in_probe = True
+                end = wall + timeout
+            prev_wall, prev_mono = wall, mono
             chunk = self.out_log.read_bytes()[start:].decode("utf-8", "replace")
             if rx.search(chunk):
                 time.sleep(0.2)
