@@ -538,15 +538,21 @@ class Keeper:
 
     def loop_until_deadline(self) -> None:
         last_tick = time.time()
+        last_tick_mono = time.monotonic()
         while not self.state.overdue():
             try:
-                gap = time.time() - last_tick
-                if gap > 60:
-                    # The process (or the whole box) was frozen. The game may have timed us out
-                    # meanwhile, so probe right now instead of waiting for the next who poll.
-                    self._event(type="stall", seconds=int(gap))
-                    self.last_who_at = 0.0
+                gap = max(time.time() - last_tick, time.monotonic() - last_tick_mono)
                 last_tick = time.time()
+                last_tick_mono = time.monotonic()
+                if gap > 60:
+                    # The process (or the whole box) was frozen. ssh and the game link froze with
+                    # it, so the character is usually a linkdead statue now: check once, quickly,
+                    # and reconnect right away instead of waiting for two 15 s who polls.
+                    self._event(type="stall", seconds=int(gap))
+                    self._on_box_pause(gap)
+                    self.last_who_at = 0.0
+                    last_tick = time.time()
+                    last_tick_mono = time.monotonic()
                 chunk = self.mud.read_new()
                 if chunk:
                     self._ingest(chunk)
@@ -573,6 +579,37 @@ class Keeper:
             # Give a brief moment for a last outbox write.
             time.sleep(min(8.0, self.cfg.phrases_wait_seconds))
             self._drain_outbox()
+
+    def _on_box_pause(self, gap: float) -> None:
+        """The whole box was frozen for gap seconds (2026-12-13: 5 freezes of 5-33 minutes).
+
+        Replies that were pending before the freeze must not be called unanswered because the
+        clock jumped, so their timers are shifted. Then one short who probe decides whether the
+        link survived; if not, raise MudError so the normal recovery reconnects immediately."""
+        for w in self._awaiting:
+            w["at"] += gap
+        alive = False
+        try:
+            chunk = self.mud.probe(timeout=8.0)
+            alive = chunk is not None
+            if alive:
+                self.last_in_at = time.time()
+                self.last_probe_ok = time.time()
+                self._ingest(chunk)
+        except MudError:
+            alive = False
+        self._event(type="box_pause", seconds=int(gap), link_alive=alive)
+        alert = float(getattr(self.cfg, "pause_alert_seconds", 120.0) or 0)
+        if alert > 0 and gap >= alert:
+            mins = int(gap // 60)
+            self._post_keeper_error(
+                "box_paused",
+                f"The box was frozen about {mins} min; the game link "
+                f"{'survived' if alive else 'was dead, reconnecting now'}. "
+                "Tells and questions sent during the freeze were not seen.",
+            )
+        if not alive:
+            raise MudError(f"box paused {int(gap)}s: link dead")
 
     def _poll_who(self) -> None:
         """`who` doubles as the liveness probe. The game must answer with its own

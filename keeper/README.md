@@ -69,3 +69,6 @@ A valid reply clears only the wake(s) it answers, not every pending wake.
 - An outbox line may carry an optional "wake_id"; it then clears exactly that pending wake.
 - Without wake_id: a tell clears pending wakes whose player equals its "to" (case-insensitive). A gossip or say line clears pending wakes whose player name appears in the text as a whole word (case-insensitive). A batched wake matches any player in its batch.
 - A line that matches no pending wake clears nothing. There is no ack_all.
+
+## Box freezes (2026-12-13)
+The sandbox box can be frozen as a whole for 5-33 minutes (sand-host logs "box pause detected"). The keeper, its ssh child and the game link all stop, so the character ends up linkdead and the clock jumps. The keeper logs a stall and a box_pause event (link_alive true/false), shifts pending-wake timers by the freeze length so they are not called unanswered, probes once for 8 s and reconnects at once if the link is dead. A freeze of pause_alert_seconds (default 120, 0 disables) or more also posts one keeper_error box_paused. A freeze during a who probe restarts that probe's wait instead of counting a miss. The keeper cannot prevent a freeze; keep the box awake (an active agent run or open shell call) during a sitting.

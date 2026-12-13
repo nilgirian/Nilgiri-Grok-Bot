@@ -394,3 +394,118 @@ class ReplyMatchingTests(unittest.TestCase):
         self.assertEqual(item.wake_id, "w3")
         item = parse_line(json.dumps({"session_id": "s", "channel": "gossip", "text": "hi"}), session_id="s")
         self.assertIsNone(item.wake_id)
+
+
+class ClockJumpTests(unittest.TestCase):
+    def test_clock_jumped_cases(self):
+        from singrokbot_keeper.mud import clock_jumped
+        self.assertFalse(clock_jumped(100.0, 50.0, 100.2, 50.2))
+        self.assertTrue(clock_jumped(100.0, 50.0, 400.0, 50.2))   # wall only (frozen box)
+        self.assertTrue(clock_jumped(100.0, 50.0, 100.2, 350.0))  # monotonic only
+        self.assertTrue(clock_jumped(100.0, 50.0, 400.0, 350.0))  # both
+
+    def test_probe_survives_freeze_mid_probe(self):
+        """A freeze during the 15 s wait must not count as a miss when the answer is already there."""
+        import tempfile
+        from singrokbot_keeper import mud as mm
+
+        class FakeTime:
+            def __init__(self):
+                self.now = 1000.0
+                self.mono = 10.0
+                self.sleeps = 0
+            def time(self):
+                return self.now
+            def monotonic(self):
+                return self.mono
+            def sleep(self, s):
+                self.sleeps += 1
+                self.now += s
+                self.mono += s
+                if self.sleeps == 1:
+                    self.now += 600.0  # box frozen for 10 minutes
+                    self.mono += 600.0
+                    (self.out / "out.log").open("a").write("Visible players: 3\n")
+            def strftime(self, fmt):
+                return "00:00:00"
+
+        class Child:
+            def send(self, payload): pass
+            def isalive(self): return True
+
+        with tempfile.TemporaryDirectory() as d:
+            m = mm.Mud(Path(d))
+            m.child = Child()
+            ft = FakeTime()
+            ft.out = Path(d)
+            real = mm.time
+            mm.time = ft
+            try:
+                chunk = m.probe(timeout=15.0)
+            finally:
+                mm.time = real
+            self.assertIsNotNone(chunk)
+            self.assertIn("Visible players: 3", chunk)
+            self.assertTrue(m.paused_in_probe)
+
+
+class BoxPauseTests(unittest.TestCase):
+    _keeper = UnansweredWakeTests._keeper
+    _events = UnansweredWakeTests._events
+
+    class FakeMud:
+        def __init__(self, answer):
+            self.answer = answer
+            self.probes = []
+        def probe(self, timeout=12.0):
+            self.probes.append(timeout)
+            return self.answer
+
+    def test_pause_with_dead_link_reconnects_at_once_and_alerts(self):
+        import tempfile
+        from singrokbot_keeper.mud import MudError
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            k.mud = self.FakeMud(None)
+            with self.assertRaises(MudError) as cm:
+                k._on_box_pause(1993.0)
+            self.assertIn("box paused 1993s", str(cm.exception))
+            self.assertEqual(k.mud.probes, [8.0])  # one short probe, not 2 x 15 s
+            ev = self._events(k)
+            bp = [e for e in ev if e["type"] == "box_pause"]
+            self.assertEqual(len(bp), 1)
+            self.assertFalse(bp[0]["link_alive"])
+            self.assertEqual(sum(1 for e in ev if e["type"] == "keeper_error" and e["reason"] == "box_paused"), 1)
+
+    def test_pause_with_live_link_does_not_reconnect(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            k.mud = self.FakeMud("Visible players: 2\n")
+            k._ingest = lambda chunk: None
+            k._on_box_pause(300.0)  # must not raise
+            bp = [e for e in self._events(k) if e["type"] == "box_pause"]
+            self.assertTrue(bp[0]["link_alive"])
+
+    def test_short_pause_does_not_alert(self):
+        import tempfile
+        from singrokbot_keeper.mud import MudError
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            k.mud = self.FakeMud(None)
+            with self.assertRaises(MudError):
+                k._on_box_pause(90.0)
+            self.assertFalse([e for e in self._events(k) if e["type"] == "keeper_error"])
+
+    def test_pending_wake_timer_shifted_so_pause_is_not_unanswered(self):
+        import tempfile, time
+        from singrokbot_keeper.mud import MudError
+        with tempfile.TemporaryDirectory() as d:
+            k = self._keeper(d)
+            k.mud = self.FakeMud(None)
+            k._awaiting.append({"at": time.time() - 1500, "kind": "tell", "player": "Bezos",
+                                "channel": "tell", "text": "hi", "flagged": False})
+            with self.assertRaises(MudError):
+                k._on_box_pause(1500.0)
+            k._check_unanswered()
+            self.assertFalse([e for e in self._events(k) if e["type"] == "wake_unanswered"])
