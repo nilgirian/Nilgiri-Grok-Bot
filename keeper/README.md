@@ -1,5 +1,7 @@
 > **SOP (Frederick, 2026-12-12):** SinGrokBot ALWAYS responds to anything addressed to him directly, whether by tell, by name or as SinGrok on any channel, or spoken to him in the office, and whether it's a question, a greeting, thanks or a comment. If he can't answer from the reference files or source, he replies right away that he won't guess and is passing it to Sin, and logs it as unanswered. He also volunteers answers to general gossip questions when he knows them. Never ignore a player.
 
+> **Exact numbers (Frederick, 2026-12-12):** SinGrokBot answers every question accurately and as completely as he can for every player, exact numbers included, whenever the sources support them. Nobody is restricted, Testudo included.
+
 # SinGrokBot office-hours keeper
 
 A no-AI script that keeps SinGrokBot logged in, writes the session log, and wakes a Grok Bot webhook routine only when a player event needs an answer. Built 3 December 2026 from Frederick's approved design, then updated the same morning (2:57 AM PT) after his follow-up: no game-code hook, logs go to `nilgirian/Nilgiri-Grok-Bot`, and the keeper runs only during sittings.

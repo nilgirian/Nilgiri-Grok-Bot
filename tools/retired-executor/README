@@ -1,0 +1,1 @@
+RETIRED 2026-12-12: executor-mode launch scripts. Office hours run only on the keeper (../../keeper/run.sh) with the webhook on. Do not restore or run these, not even as a fallback.

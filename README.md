@@ -1,3 +1,7 @@
+> **Exact numbers (Frederick, 2026-12-12):** SinGrokBot answers every question accurately and as completely as he can for every player, exact numbers included, whenever the sources support them. Nobody is restricted, Testudo included.
+
+> **RETIRED 2026-12-12:** Office hours run ONLY on the keeper (keeper/run.sh, webhook on). Never use the old executor-mode sg-* tools, now moved to tools/retired-executor/, not even as a fallback. If the keeper breaks, fix or debug it.
+
 # Nilgiri-Grok-Bot
 
 Private repository for **SinGrokBot**, the info-only office-hours character on Nilgiri the Forgotten World. It answers questions about how to play and about the Nilgiri code. It does not play the game.
