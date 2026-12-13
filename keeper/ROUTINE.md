@@ -134,3 +134,7 @@ Do not change either routine from a subagent. Nilgiri Grok Bot makes these edits
 - The `session_start` wake now has `phrases_only: true`, an empty `pending_followups` and an empty `online`. That run writes the phrases and nothing else: no tells, no follow-ups. Follow-ups arrive as their own `followup` wake.
 - The keeper drops a `tell` to a player when it repeats what that player already got this sitting (about 40% overlap of content words with an earlier tell, or an identical one). It logs `reply_deduped` in events.jsonl.
 - `run.sh --quiet-test` (with `--hours N` or `--resume`) logs in and keeps the link, but sends no gossip/say/tell, makes no webhook POSTs and does not publish. For testing only.
+
+## Unanswered wakes (2026-12-12)
+
+The keeper POSTs kind=keeper_error with error = wake_unanswered when a player-message wake got no valid outbox reply within 120 s, and error = outbox_rejected when malformed outbox lines were skipped. Both use the existing keeper_error filter entry, so no filter change is needed. The routine should note the player and text for Frederick; it must not send a duplicate reply if it already answered.

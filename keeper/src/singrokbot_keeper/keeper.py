@@ -58,6 +58,10 @@ class Keeper:
         self.outbox._on_offset = self._save_outbox_offset
         # Identical gossip/say/tell text is never sent twice in one sitting (persisted via events.jsonl).
         self._sent_speech: set[str] = set()
+        # Wakes waiting for a reply (2026-12-12): list of dicts {at, kind, player, channel, text, flagged}
+        self._awaiting: list[dict] = []
+        self._reject_burst_reported = False
+        self._reject_burst_last = 0.0
         try:
             for ev in load_jsonl(self.events_path):
                 if ev.get("type") in {"reply", "arrival", "farewell", "reconnect_gossip"} and ev.get("text"):
@@ -138,6 +142,7 @@ class Keeper:
             self._event(type="keeper_error_posted", ok=False, webhook=type(e).__name__)
 
     SPEECH_CMDS = ("gossip ", "say ", "tell ", "shout ", "yell ", "whisper ", "emote ")
+    REPLY_KINDS = ("tell", "mention", "gossip_question", "bug", "followup")
 
     @staticmethod
     def _norm(t: str) -> str:
@@ -282,6 +287,10 @@ class Keeper:
                     "context": list(self._context),
                 }
                 self._fire(payload)
+                self._awaiting.append({
+                    "at": time.time(), "kind": "followup", "player": online_l[name.lower()],
+                    "channel": "tell", "text": payload["text"], "flagged": False,
+                })
 
     def _ingest(self, chunk: str) -> None:
         if not chunk:
@@ -367,12 +376,98 @@ class Keeper:
             ],
         }
         self._fire(payload)
+        if head.kind in self.REPLY_KINDS:
+            self._awaiting.append({
+                "at": time.time(), "kind": head.kind, "player": head.player,
+                "channel": head.channel, "text": head.text, "flagged": False,
+            })
+
+    def _bugs_md_lines(self) -> list[str]:
+        p = self.sess_dir / "bugs.md"
+        try:
+            return [l for l in p.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()]
+        except OSError:
+            return []
+
+    def _mark_answered(self) -> None:
+        """A valid reply line answers the wakes that were waiting. Late replies are still
+        sent normally (subject to the identical-text dedupe); they are never sent twice."""
+        if self._awaiting:
+            late = [w for w in self._awaiting if w["flagged"]]
+            for w in late:
+                self._event(type="wake_answered_late", kind=w["kind"], player=w["player"], text=w["text"])
+            self._awaiting = []
+
+    def _append_unanswered(self, line: str) -> None:
+        try:
+            with (self.sess_dir / "unanswered.md").open("a", encoding="utf-8") as f:
+                f.write(line.rstrip() + "\n")
+        except OSError:
+            pass
+
+    def _post_keeper_error(self, reason: str, detail: str, player: str = "", channel: str = "system") -> None:
+        """One keeper_error POST (already in the routine filter) without marking health as error."""
+        self._event(type="keeper_error", reason=reason, detail=detail[:200])
+        if self.cfg.quiet_test:
+            self._event(type="keeper_error_posted", ok=False, webhook="quiet-test: not posted")
+            return
+        payload = {
+            **self._payload_base(),
+            "kind": "keeper_error",
+            "player": player,
+            "channel": channel,
+            "text": reason,
+            "lines": [],
+            "context": [],
+            "error": reason,
+            "detail": detail[:200],
+        }
+        try:
+            ok, note = post_event(self.cfg, payload)
+        except Exception as e:  # noqa: BLE001
+            ok, note = False, type(e).__name__
+        self._event(type="keeper_error_posted", ok=ok, webhook=note)
+
+    def _note_rejected(self, err: str) -> None:
+        now = time.time()
+        if self._reject_burst_reported and now - self._reject_burst_last < 60:
+            self._reject_burst_last = now
+            return
+        self._reject_burst_reported = True
+        self._reject_burst_last = now
+        self._post_keeper_error("outbox_rejected", f"Malformed outbox line(s) skipped: {err}")
+
+    def _check_unanswered(self) -> None:
+        timeout = float(getattr(self.cfg, "reply_timeout_seconds", 120.0) or 0)
+        if timeout <= 0 or not self._awaiting:
+            return
+        now = time.time()
+        due = [w for w in self._awaiting if not w["flagged"] and now - w["at"] >= timeout]
+        if not due:
+            return
+        for w in due:
+            w["flagged"] = True
+            self._event(type="wake_unanswered", kind=w["kind"], player=w["player"],
+                        channel=w["channel"], text=w["text"], waited_s=int(now - w["at"]))
+            self._append_unanswered(
+                f"- {format_pt()} | {w['player']} | {w['channel']} | {(w['text'] or '')[:200]} "
+                f"(no reply within {int(timeout)} s of the {w['kind']} wake)"
+            )
+        first = due[0]
+        extra = f" (+{len(due) - 1} more)" if len(due) > 1 else ""
+        self._post_keeper_error(
+            "wake_unanswered",
+            f"{first['player']} ({first['channel']}, {first['kind']}): {(first['text'] or '')[:150]}{extra}",
+            player=first["player"], channel=first["channel"],
+        )
 
     def _drain_outbox(self) -> None:
         for item, raw, err in self.outbox.read_new():
             if err or item is None:
                 self._event(type="outbox_rejected", error=err, raw=raw[:200])
+                self._note_rejected(err or "invalid outbox line")
                 continue
+            self._reject_burst_reported = False
             if item.channel == "phrases":
                 obj = {
                     "arrival": item.arrival,
@@ -405,6 +500,8 @@ class Keeper:
                     followups.record_delivery(item.to, self.state.session_id, when, note="tell from routine")
                     self.deliveries.append({"player": item.to, "when_pt": when, "note": "tell from routine"})
             self._event(type="reply", channel=item.channel, to=item.to, text=item.text or item.command or "")
+            if item.channel in {"gossip", "say", "tell"}:
+                self._mark_answered()
 
     def loop_until_deadline(self) -> None:
         last_tick = time.time()
@@ -423,6 +520,7 @@ class Keeper:
                 self._flush_bucket()
                 self._drain_outbox()
                 self._flush_queue()
+                self._check_unanswered()
                 now = time.time()
                 if now - self.last_who_at >= self.cfg.who_poll_seconds:
                     self.last_who_at = now
@@ -529,6 +627,7 @@ class Keeper:
             deliveries=self.deliveries,
             still_pending=followups.still_pending(),
             bugs=self.bugs,
+            bugs_md_lines=self._bugs_md_lines(),
             drops=self.drops,
             exit_note=self.exit_note,
             phrases=self.phrase_set or {},
