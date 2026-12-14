@@ -54,6 +54,8 @@ The run sees this inside `<webhook_event>` as `body` (plus headers and a body di
 
 `kind` is one of: `session_start`, `tell`, `mention`, `gossip_question`, `bug`, `followup`, `sin_move`, `keeper_error`.
 
+Since 2026-12-13, any gossip from Sin (exactly the player `Sin`) arrives as `kind: mention`, `channel: gossip`, `player: Sin`, even when it does not name SinGrokBot. Treat it as addressed to him and always reply.
+
 ## Outbox schema (write with Shell)
 
 Append one JSON object per line to `outbox_path`. The keeper validates and sends. Do not run game commands from Shell yourself.
