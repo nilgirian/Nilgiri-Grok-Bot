@@ -86,3 +86,6 @@ Office hours: four 3-hour sessions each weekend, at 7 AM and 7 PM UTC on Saturda
 - Report the link to the file on main (https://github.com/nilgirian/Nilgiri-Grok-Bot/blob/main/logs/<name>.md) to Nilgiri Bot and in the user summary.
 - Session logs in this repo go straight to main. Game-server code in nilgirian/Neo-Nilgiri still goes through a PR that Frederick merges.
 - The redaction check still comes first, before publishing (no password and no raw ts.log).
+
+## Game knowledge: ranking (2026-12-12)
+Ranking questions (rank list, "why is my ranking so high") have a verified answer in the FAQ of notes.md, under "Ranking". Answer from it; do not say the game controls ranking without explaining how. The full write-up is also in /home/box/shared/nilgiri-player-reference/answers-2026-11.md ("Quenyarhun — SinGrokBot why is my ranking so high").
