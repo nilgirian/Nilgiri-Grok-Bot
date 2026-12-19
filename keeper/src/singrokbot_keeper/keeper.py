@@ -516,6 +516,34 @@ class Keeper:
         ids = {id(w) for w in matched}
         self._awaiting = [w for w in self._awaiting if id(w) not in ids]
 
+    def _skip_wake(self, item) -> None:
+        """channel noop/skip (2026-12-19): the routine intentionally stays quiet on a wake.
+
+        Sends nothing to the game. Clears the pending wake named by wake_id so it is not
+        flagged wake_unanswered. Without wake_id, clears the only open pending wake if there
+        is exactly one. Logs wake_skipped in events.jsonl."""
+        wid = getattr(item, "wake_id", None)
+        matched: list[dict] = []
+        note = None
+        if wid:
+            matched = [w for w in self._awaiting if w.get("wake_id") == wid]
+            if not matched:
+                note = "no open pending wake with that wake_id"
+        else:
+            open_wakes = [w for w in self._awaiting if not w.get("flagged")]
+            if len(open_wakes) == 1:
+                matched = open_wakes
+            else:
+                note = f"no wake_id and {len(open_wakes)} open pending wakes"
+        for w in matched:
+            if w.get("flagged"):
+                self._event(type="wake_answered_late", kind=w["kind"], player=w["player"], text=w["text"])
+        ids = {id(w) for w in matched}
+        self._awaiting = [w for w in self._awaiting if id(w) not in ids]
+        extra = {"note": note} if note else {}
+        self._event(type="wake_skipped", wake_id=wid, reason=getattr(item, "reason", None),
+                    cleared=len(matched), **extra)
+
     def _append_unanswered(self, line: str) -> None:
         try:
             with (self.sess_dir / "unanswered.md").open("a", encoding="utf-8") as f:
@@ -586,6 +614,9 @@ class Keeper:
                 self._note_rejected(err or "invalid outbox line")
                 continue
             self._reject_burst_reported = False
+            if item.channel == "noop":
+                self._skip_wake(item)
+                continue
             if item.channel == "phrases":
                 obj = {
                     "arrival": item.arrival,
