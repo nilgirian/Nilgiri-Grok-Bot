@@ -61,6 +61,23 @@ class Keeper:
         self._sent_speech: set[str] = set()
         # Wakes waiting for a reply (2026-12-12): list of dicts {at, kind, player, channel, text, flagged}
         self._awaiting: list[dict] = []
+        # Gossip response cap (Frederick, 2026-12-19): wake_id -> limit / gossip messages sent.
+        # Rebuilt from events.jsonl so a --resume keeps the counts.
+        self._gossip_caps: dict[str, int] = {}
+        self._gossip_cap_players: dict[str, list[str]] = {}
+        self._gossip_used: dict[str, int] = {}
+        try:
+            for ev in load_jsonl(self.events_path):
+                wid = ev.get("wake_id")
+                if not wid:
+                    continue
+                if ev.get("type") == "wake" and ev.get("gossip_reply_limit"):
+                    self._gossip_caps[wid] = int(ev["gossip_reply_limit"])
+                    self._gossip_cap_players[wid] = list(ev.get("players") or ([ev["player"]] if ev.get("player") else []))
+                elif ev.get("type") == "reply" and ev.get("channel") == "gossip" and ev.get("gossip_messages"):
+                    self._gossip_used[wid] = self._gossip_used.get(wid, 0) + int(ev["gossip_messages"])
+        except Exception:  # noqa: BLE001
+            pass
         self._reject_burst_reported = False
         self._reject_burst_last = 0.0
         try:
@@ -153,7 +170,8 @@ class Keeper:
         self.state.outbox_offset = off
         save(self.state)
 
-    def _send(self, text: str) -> None:
+    def _send(self, text: str) -> bool:
+        """Send one command. Returns False only when an identical speech line was deduped."""
         low = text.lower()
         if low.startswith(self.SPEECH_CMDS):
             body = text.split(" ", 1)[1] if " " in text else ""
@@ -162,14 +180,15 @@ class Keeper:
             key = self._norm(body)
             if key and key in self._sent_speech:
                 self._event(type="speech_deduped", cmd=text.split(" ", 1)[0], text=body)
-                return
+                return False
             if key:
                 self._sent_speech.add(key)
         if self.cfg.quiet_test and text.lower().startswith(self.SPEECH_CMDS):
             self._event(type="speech_suppressed", cmd=text.split(" ", 1)[0])
-            return
+            return True
         self.mud.send(text)
         self.last_in_at = time.time()
+        return True
 
     def login(self, ssh_password: str, game_password: str) -> str:
         status = self.mud.login(ssh_password=ssh_password, game_password=game_password)
@@ -205,7 +224,7 @@ class Keeper:
             "outbox_path": str(self.outbox.path),
         }
 
-    def _fire(self, payload: dict) -> bool:
+    def _fire(self, payload: dict, wake_players: list[str] | None = None) -> bool:
         if self.cfg.quiet_test:
             self._event(type="wake_skipped", kind=payload.get("kind"), player=payload.get("player"), note="quiet-test")
             return False
@@ -214,9 +233,15 @@ class Keeper:
             self._event(type="wake_queued", kind=payload.get("kind"))
             return False
         ok, note = post_event(self.cfg, payload)
+        extra = {}
+        if payload.get("wake_id"):
+            extra["wake_id"] = payload["wake_id"]
+        if payload.get("gossip_reply_limit"):
+            extra["gossip_reply_limit"] = payload["gossip_reply_limit"]
+            extra["players"] = list(wake_players or [])
         self._event(type="wake", kind=payload.get("kind"), player=payload.get("player"),
                     channel=payload.get("channel"), text=payload.get("text") or "",
-                    webhook=note, ok=ok, replies=[])
+                    webhook=note, ok=ok, replies=[], **extra)
         return ok
 
     def _flush_queue(self) -> None:
@@ -225,8 +250,14 @@ class Keeper:
             if self.cfg.quiet_test:
                 continue
             ok, note = post_event(self.cfg, payload)
+            extra = {}
+            if payload.get("wake_id"):
+                extra["wake_id"] = payload["wake_id"]
+            if payload.get("gossip_reply_limit"):
+                extra["gossip_reply_limit"] = payload["gossip_reply_limit"]
+                extra["players"] = list(self._gossip_cap_players.get(payload["wake_id"], []))
             self._event(type="wake", kind=payload.get("kind"), player=payload.get("player"),
-                        text=payload.get("text") or "", webhook=note, ok=ok, queued=True)
+                        text=payload.get("text") or "", webhook=note, ok=ok, queued=True, **extra)
 
     def session_start_wake(self, preload: Path | None = None, preload_explicit: bool = False) -> None:
         """Start of the sitting: get phrases, announce arrival once on gossip, check follow-ups.
@@ -404,15 +435,44 @@ class Keeper:
                 {"kind": t.kind, "player": t.player, "channel": t.channel, "text": t.text} for t in batch
             ],
         }
+        cap_players: list[str] | None = None
         if head.kind in self.REPLY_KINDS:
             wid = self._new_wake_id()
             payload["wake_id"] = wid
+            players = sorted({t.player for t in batch})
             self._awaiting.append({
                 "at": time.time(), "kind": head.kind, "player": head.player,
-                "players": sorted({t.player for t in batch}),
+                "players": players,
                 "channel": head.channel, "text": head.text, "flagged": False, "wake_id": wid,
             })
-        self._fire(payload)
+            limit = gossip_reply_limit(batch)
+            if limit is not None:
+                payload["gossip_reply_limit"] = limit
+                payload["gossip_reply_rule"] = GOSSIP_CAP_RULE
+                self._gossip_caps[wid] = limit
+                self._gossip_cap_players[wid] = players
+                cap_players = players
+        self._fire(payload, wake_players=cap_players)
+
+    def _gossip_cap_wake(self, item) -> str | None:
+        """Which capped gossip wake a gossip outbox line answers (None = no cap applies)."""
+        wid = getattr(item, "wake_id", None)
+        if wid:
+            return wid if wid in self._gossip_caps else None
+        text = item.text or ""
+        named = []
+        for w_id, players in self._gossip_cap_players.items():
+            for p in players:
+                if p and re.search(r"(?<!\w)" + re.escape(p) + r"(?!\w)", text, re.I):
+                    named.append(w_id)
+                    break
+        if named:
+            return named[-1]
+        open_capped = [w["wake_id"] for w in self._awaiting
+                       if w.get("wake_id") in self._gossip_caps and not w.get("flagged")]
+        if len(set(open_capped)) == 1:
+            return open_capped[0]
+        return None
 
     def _bugs_md_lines(self) -> list[str]:
         p = self.sess_dir / "bugs.md"
@@ -548,16 +608,38 @@ class Keeper:
                     self._event(type="reply_deduped", channel="tell", to=item.to, text=item.text)
                     continue
                 self.tell_dedupe.remember(item.to, item.text)
+            cap_wid = None
+            cap_limit = None
+            if item.channel == "gossip":
+                cap_wid = self._gossip_cap_wake(item)
+                if cap_wid is not None:
+                    cap_limit = self._gossip_caps[cap_wid]
+                    used = self._gossip_used.get(cap_wid, 0)
+                    if used + len(lines) > cap_limit:
+                        self._event(type="gossip_cap_dropped", wake_id=cap_wid, limit=cap_limit,
+                                    already_sent=used, messages=len(lines), text=item.text)
+                        if used:
+                            # The wake already got its gossip answer(s); do not flag it unanswered.
+                            self._mark_answered(item)
+                        continue
+            sent_msgs = 0
             for line in lines:
-                self._send(line)
+                if self._send(line) is not False and item.channel == "gossip":
+                    sent_msgs += 1
                 time.sleep(0.4)
+            if cap_wid is not None and sent_msgs:
+                self._gossip_used[cap_wid] = self._gossip_used.get(cap_wid, 0) + sent_msgs
             if item.channel == "tell" and item.to:
                 # A tell to a pending player counts as a delivery attempt.
                 if item.to.lower() in {p.lower() for p in followups.pending_from_answers()}:
                     when = format_pt()
                     followups.record_delivery(item.to, self.state.session_id, when, note="tell from routine")
                     self.deliveries.append({"player": item.to, "when_pt": when, "note": "tell from routine"})
-            self._event(type="reply", channel=item.channel, to=item.to, text=item.text or item.command or "")
+            reply_extra = {}
+            if item.channel == "gossip" and cap_wid is not None and sent_msgs:
+                reply_extra = {"wake_id": cap_wid, "gossip_messages": sent_msgs}
+            self._event(type="reply", channel=item.channel, to=item.to, text=item.text or item.command or "",
+                        **reply_extra)
             if item.channel in {"gossip", "say", "tell"}:
                 self._mark_answered(item)
 
@@ -763,6 +845,29 @@ class Keeper:
         self._event(type="published", commit=commit, url=link)
         self._health("published", world="no", office="no")
         return {"path": str(log_path), "url": link, "commit": commit, "exit": self.exit_note, "local_log": str(log_path)}
+
+
+GOSSIP_CAP_RULE = (
+    "Gossip response cap (Frederick, 2026-12-19): answer an unaddressed/general gossip question in at most "
+    "1 gossip message, and a gossip question addressed to SinGrokBot in at most 2 gossip messages. "
+    "gossip_reply_limit is the limit for this wake. If a fuller answer is needed, use the last allowed "
+    "gossip message to invite the player to come see SinGrokBot at his office to talk it out. "
+    "Tells and says are not capped by this rule."
+)
+
+
+def gossip_reply_limit(batch) -> int | None:
+    """Gossip message limit for a wake batch, or None when the wake is not a gossip question.
+
+    2 if any gossip line in the batch is addressed to SinGrokBot (mention, Sin's gossip, bug
+    report naming him); 1 if the batch only has unaddressed/general gossip questions.
+    """
+    on_gossip = [t for t in batch if t.channel == "gossip" and t.kind in {"gossip_question", "mention", "bug"}]
+    if not on_gossip:
+        return None
+    if any(t.kind == "mention" or t.addressed() for t in on_gossip):
+        return 2
+    return 1
 
 
 def _only_move(text: str) -> bool:
