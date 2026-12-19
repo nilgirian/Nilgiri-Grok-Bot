@@ -228,10 +228,32 @@ class Keeper:
             self._event(type="wake", kind=payload.get("kind"), player=payload.get("player"),
                         text=payload.get("text") or "", webhook=note, ok=ok, queued=True)
 
-    def session_start_wake(self) -> None:
+    def session_start_wake(self, preload: Path | None = None, preload_explicit: bool = False) -> None:
+        """Start of the sitting: get phrases, announce arrival once on gossip, check follow-ups.
+
+        preload (usage optimization, Frederick 2026-12-19): a phrases file written before
+        run.sh started. If it is valid (see phrases.validate_preload), it is copied to this
+        sitting's phrases.json and the session_start webhook wake is skipped. Otherwise the
+        session_start wake is posted as before. The arrival gossip is still sent exactly once.
+        """
         self._send("who")
         time.sleep(1.0)
         self._ingest(self.mud.read_new())
+        preloaded = False
+        if preload is not None:
+            fields, reason = phrases.validate_preload(Path(preload))
+            if fields is not None:
+                phrases.install_preload(Path(preload), self.phrases_path)
+                preloaded = True
+                self._event(type="phrases_preloaded", path=str(preload), session_start_wake="skipped")
+            else:
+                self._event(type="phrases_preload_rejected", path=str(preload), reason=reason,
+                            session_start_wake="posted")
+            if not preload_explicit and Path(preload) == phrases.default_preload_path():
+                phrases.retire_preload(Path(preload), self.state.session_id, preloaded)
+        if preloaded:
+            self._finish_session_start()
+            return
         payload = {
             **self._payload_base(),
             "kind": "session_start",
@@ -253,6 +275,9 @@ class Keeper:
             if self.phrases_path.is_file():
                 break
             time.sleep(0.4)
+        self._finish_session_start()
+
+    def _finish_session_start(self) -> None:
         self.phrase_set = phrases.load_phrases(self.phrases_path)
         self.used_fallback = bool(self.phrase_set.get("used_fallback") or self.phrase_set.get("source") == "missing")
         self.state.phrases_ready = True
@@ -599,15 +624,12 @@ class Keeper:
         except MudError:
             alive = False
         self._event(type="box_pause", seconds=int(gap), link_alive=alive)
-        alert = float(getattr(self.cfg, "pause_alert_seconds", 120.0) or 0)
-        if alert > 0 and gap >= alert:
-            mins = int(gap // 60)
-            self._post_keeper_error(
-                "box_paused",
-                f"The box was frozen about {mins} min; the game link "
-                f"{'survived' if alive else 'was dead, reconnecting now'}. "
-                "Tells and questions sent during the freeze were not seen.",
-            )
+        # Usage optimization (Frederick, 2026-12-19): a box pause is recoverable, so it no longer
+        # posts a keeper_error webhook wake. It is still recorded in events.jsonl (box_pause).
+        # If the link died, the MudError below makes _recover log it in "Drops and reconnects".
+        # If the link survived, note it there too so every pause shows up in the session log.
+        if alive:
+            self.drops.append(f"{format_pt()}: box paused {int(gap)}s: link survived")
         if not alive:
             raise MudError(f"box paused {int(gap)}s: link dead")
 

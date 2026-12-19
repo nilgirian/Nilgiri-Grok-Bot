@@ -41,6 +41,11 @@ If the session is cut off for any reason (void/idle timeout, `>>> DISCONNECTED`,
 ## Exit procedure (Frederick, 2026-10-24) - SUPERSEDES all linkdead/Russ' House exit rules above
 SinGrokBot now enters the game in its office (after login, check where you are with `look`; if you're not in the office, walk there: east from Russ' House). Greet and do business in the office. At time up: say the farewell in the office, `encamp`, wait for the main menu, choose the menu option that exits/quits the game (read the menu text; do not guess), confirm the connection closes, then sg-logpack and sg-stop to clean up. Do NOT go linkdead anymore. A reconnect after a drop still applies (see Reconnect rule).
 
+## Keeper startup: write the phrases before starting (2026-12-19)
+To avoid spending a separate routine run on the session_start wake, write fresh, original arrival and farewell lines for this sitting BEFORE starting the keeper, as JSON:
+{"arrival": "...", "farewell_gossip": "...", "farewell_say": "..."} (farewell_say optional).
+Save it as /home/box/agent-data/singrokbot/keeper/var/phrases-next.json and start with keeper/run.sh --hours 3, or save it anywhere and start with keeper/run.sh --hours 3 --phrases <file>. Lines must be new (not in keeper/var/phrase-history.txt), one line each, at most 220 characters. If the file is valid, the keeper uses it, announces arrival once on gossip, and posts no session_start wake. If it is missing or invalid, the keeper falls back to the usual session_start wake, which then writes the phrases. Do not reuse lines from an earlier sitting.
+
 ## Gossip announcements (Frederick, 2026-10-24; arrival once per sitting since 2026-12-19)
 When SinGrokBot enters the game at the start of office hours, post a short, original, witty, family-friendly arrival line on gossip (`gossip <text>`). Post the arrival line ONLY once per sitting, at the start. After a linkdead, drop or reconnect, do NOT re-announce arrival or post any "back online" line on gossip (Frederick, 2026-12-19 1:19 AM PT); the keeper reconnects silently. Before encamping and quitting, post a witty farewell line on gossip (in addition to the farewell said in the office). Vary the lines each session.
 

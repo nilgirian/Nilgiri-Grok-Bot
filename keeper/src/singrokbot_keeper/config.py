@@ -29,8 +29,8 @@ class Config:
     # seconds is flagged (wake_unanswered + one keeper_error POST). 0 disables.
     reply_timeout_seconds: float = 120.0
     # The sandbox box is sometimes frozen (paused) as a whole, so the keeper, ssh and the
-    # game link all stop. When the keeper sees it was frozen at least this long it posts one
-    # keeper_error 'box_paused'. 0 disables the alert (recovery still runs).
+    # game link all stop. Since 2026-12-19 a pause no longer posts a keeper_error 'box_paused'
+    # webhook (it is recoverable); this setting is kept only so old config files still load.
     pause_alert_seconds: float = 120.0
     outbox_poll_seconds: float = 0.25
     dry_parse_dir: str = str(paths.PUBLISHED_LOG_CACHE)

@@ -130,6 +130,50 @@ def is_gossip_question(text: str) -> bool:
     return False
 
 
+# Sin gossip chatter filter (Frederick, 2026-12-19): tiny casual reactions from Sin on gossip
+# ("ya", "ya me too", "ok", "lol", "thanks") no longer wake the bot. Questions, lines that name
+# the bot, commands/instructions and substantive lines (4+ words) still wake.
+SIN_CHATTER_MAX_WORDS = 3
+SIN_COMMAND_VERBS = frozenset({
+    "stop", "quit", "reload", "encamp", "restart", "check", "tell", "say", "gossip", "look",
+    "follow", "stay", "leave", "come", "go", "walk", "move", "head", "return", "wait", "answer",
+    "reply", "respond", "help", "please", "north", "south", "east", "west", "up", "down",
+    "open", "close", "log", "note", "report", "file", "read", "explain", "show", "list",
+    "remember", "ignore", "continue", "resume", "pause", "start", "end", "finish", "send",
+    "post", "announce", "ask", "tell",
+})
+BOT_WORD = re.compile(r"\bbots?\b", re.I)
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[A-Za-z0-9']+", text)
+
+
+def is_sin_gossip_chatter(text: str) -> bool:
+    """True if Sin's gossip line is a tiny casual reaction that should not wake the bot.
+
+    Never chatter: a question (contains '?', or starts like a question), a line that names or
+    addresses the bot (SinGrok, SinGrokBot, bot), a bug report, a command/instruction (starts
+    with a command verb), or a substantive line of 4+ words.
+    """
+    t = (text or "").strip()
+    if not t:
+        return True
+    if "?" in t or QUESTION_START.search(t):
+        return False
+    if MENTION.search(t) or BOT_WORD.search(t) or ADDRESSED.search(t) or DIRECT_ADDRESS.search(t):
+        return False
+    if BUG_WORDS.search(t):
+        return False
+    words = _words(t)
+    if not words:
+        return True
+    if words[0].lower() in SIN_COMMAND_VERBS or (len(words) > 1 and words[0].lower() == "please"
+                                                  and words[1].lower() in SIN_COMMAND_VERBS):
+        return False
+    return len(words) <= SIN_CHATTER_MAX_WORDS
+
+
 def classify_line(line: str, *, sin_names: set[str] | None = None) -> Trigger | None:
     """Return a trigger if this line should wake (or be handled as Sin movement)."""
     sin_names = {n.lower() for n in (sin_names or {"sin"})}
@@ -175,6 +219,10 @@ def classify_line(line: str, *, sin_names: set[str] | None = None) -> Trigger | 
     # his name (Frederick, 2026-12-13). SinMuseBot and SinGrokBot do not match.
     sin_gossip = channel == "gossip" and sp.who.strip().lower() == "sin"
 
+    if sin_gossip and not mentioned and not bug and is_sin_gossip_chatter(sp.text):
+        # Tiny casual reaction from Sin ("ya", "ok", "lol"): no wake (Frederick, 2026-12-19).
+        return None
+
     if mentioned or sin_gossip:
         kind = "bug" if bug else "mention"
         if sin_gossip and not mentioned:
@@ -218,6 +266,9 @@ def continuation(line: str, recent_until: dict[str, float], now: float) -> Trigg
     if until is None or now > until:
         return None
     channel = _channel(sp.verb)
+    # A tiny casual reaction from Sin on gossip does not wake, even right after an earlier wake.
+    if channel == "gossip" and sp.who.strip().lower() == "sin" and is_sin_gossip_chatter(sp.text):
+        return None
     kind = "tell" if channel == "tell" else ("gossip_question" if channel == "gossip" else "mention")
     tags = ["continuation"]
     if BUG_WORDS.search(sp.text):
