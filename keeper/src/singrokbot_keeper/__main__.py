@@ -95,7 +95,7 @@ def cmd_hours(args: argparse.Namespace) -> int:
         remaining_s=int(st.remaining_seconds()),
         log_repo=cfg.log_repo_resolved(),
     )
-    return _run_live(cfg, st, resume=False)
+    return _run_live(cfg, st, resume=False, phrases_arg=getattr(args, "phrases", None))
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
@@ -144,7 +144,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
     return _run_live(cfg, st, resume=True)
 
 
-def _run_live(cfg, st: SessionState, *, resume: bool) -> int:
+def _run_live(cfg, st: SessionState, *, resume: bool, phrases_arg: str | None = None) -> int:
     # Imported here so dry-parse/check-outbox do not load pexpect paths unnecessarily.
     from .keeper import Keeper
     from .mud import read_game_password
@@ -192,7 +192,16 @@ def _run_live(cfg, st: SessionState, *, resume: bool) -> int:
         ssh_pw = None
         k._ensure_office()
         if not resume or not st.phrases_ready:
-            k.session_start_wake()
+            from . import phrases as phrases_mod
+
+            preload, explicit = None, bool(phrases_arg)
+            if phrases_arg:
+                preload = Path(phrases_arg).expanduser()
+                if not preload.is_absolute():
+                    preload = Path.cwd() / preload
+            elif phrases_mod.default_preload_path().is_file():
+                preload = phrases_mod.default_preload_path()
+            k.session_start_wake(preload=preload, preload_explicit=explicit)
         else:
             from . import phrases as phrases_mod
 
@@ -235,6 +244,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--status", action="store_true", help="print a one-line health status with no secrets")
     p.add_argument("--dry-parse", action="store_true", help="run trigger regexes over published logs")
     p.add_argument("--check-outbox", action="store_true", help="run outbox validation unit checks")
+    p.add_argument("--phrases", metavar="FILE", default=None,
+                   help="start: JSON file with this sitting's arrival/farewell lines written before start; "
+                        "skips the session_start webhook wake if valid. Without it, keeper/var/phrases-next.json "
+                        "is used if it exists")
     p.add_argument("--allow-unconfigured", action="store_true", help="allow a live start without a webhook (not for production)")
     p.add_argument("--quiet-test", action="store_true",
                    help="test only: log in and keep the link, but send no gossip/say/tells, make no webhook POSTs and do not publish")

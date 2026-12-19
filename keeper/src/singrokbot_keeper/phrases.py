@@ -117,3 +117,69 @@ def reload_session_phrases(path: Path, previous: dict | None = None) -> dict:
         "used_fallback": ff or ffs,
         "source": "file" if data else "missing",
     }
+
+
+# Pre-written phrases (usage optimization, Frederick 2026-12-19): startup can write this
+# sitting's arrival/farewell lines before run.sh starts, so the session_start webhook wake
+# is not needed. Default location when --phrases is not given:
+def default_preload_path() -> Path:
+    return paths.VAR / "phrases-next.json"
+
+
+def validate_preload(path: Path, history: Path | None = None) -> tuple[dict | None, str]:
+    """Check a pre-written phrases file. Returns (fields, "") if usable, else (None, reason).
+
+    Usable means: the file exists and is a JSON object, arrival and farewell_gossip are
+    non-empty, farewell_say (if given) is non-empty, every line is at most 220 characters,
+    no line looks like a game command, and every line is new against phrase-history.txt.
+    """
+    from .outbox import INJECTION, IMMORTALISH
+
+    if not path.is_file():
+        return None, "file not found"
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        return None, f"not valid JSON ({type(e).__name__})"
+    if not isinstance(obj, dict):
+        return None, "not a JSON object"
+    arrival = obj.get("arrival")
+    fg = obj.get("farewell_gossip")
+    fs = obj.get("farewell_say", fg)
+    for label, val in (("arrival", arrival), ("farewell_gossip", fg), ("farewell_say", fs)):
+        if not isinstance(val, str) or not val.strip():
+            return None, f"missing {label}"
+        if "\n" in val or "\r" in val:
+            return None, f"{label} has more than one line"
+        if len(val.strip()) > 220:
+            return None, f"{label} is too long"
+        if INJECTION.search(val) or IMMORTALISH.search(val):
+            return None, f"{label} looks like a command"
+    fields = {"arrival": arrival.strip(), "farewell_gossip": fg.strip(), "farewell_say": fs.strip()}
+    for label, val in fields.items():
+        if not is_new(val, history):
+            return None, f"{label} was used in an earlier sitting"
+    return fields, ""
+
+
+def install_preload(src: Path, dest: Path) -> None:
+    """Copy validated pre-written phrases into this sitting's phrases.json (atomically)."""
+    fields, reason = validate_preload(src)
+    if fields is None:
+        raise ValueError(reason)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".tmp")
+    tmp.write_text(json.dumps(fields, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(dest)
+
+
+def retire_preload(path: Path, session_id: str, used: bool) -> Path | None:
+    """Move the default pre-written file aside so a later sitting never picks it up again."""
+    if not path.is_file():
+        return None
+    target = path.with_name(f"{path.stem}.{'used' if used else 'rejected'}-{session_id}{path.suffix}")
+    try:
+        path.replace(target)
+        return target
+    except OSError:
+        return None

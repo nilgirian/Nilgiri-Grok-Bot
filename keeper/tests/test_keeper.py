@@ -461,7 +461,7 @@ class BoxPauseTests(unittest.TestCase):
             self.probes.append(timeout)
             return self.answer
 
-    def test_pause_with_dead_link_reconnects_at_once_and_alerts(self):
+    def test_pause_with_dead_link_reconnects_at_once_without_alert(self):
         import tempfile
         from singrokbot_keeper.mud import MudError
         with tempfile.TemporaryDirectory() as d:
@@ -475,7 +475,8 @@ class BoxPauseTests(unittest.TestCase):
             bp = [e for e in ev if e["type"] == "box_pause"]
             self.assertEqual(len(bp), 1)
             self.assertFalse(bp[0]["link_alive"])
-            self.assertEqual(sum(1 for e in ev if e["type"] == "keeper_error" and e["reason"] == "box_paused"), 1)
+            # Since 2026-12-19 a recoverable box pause is logged but posts no keeper_error webhook.
+            self.assertEqual(sum(1 for e in ev if e["type"] == "keeper_error"), 0)
 
     def test_pause_with_live_link_does_not_reconnect(self):
         import tempfile
