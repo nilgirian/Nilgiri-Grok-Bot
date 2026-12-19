@@ -10,7 +10,9 @@ from typing import Any
 
 from .sin_move import allowed as move_allowed
 
-CHANNELS = frozenset({"tell", "gossip", "say", "look", "move", "phrases"})
+CHANNELS = frozenset({"tell", "gossip", "say", "look", "move", "phrases", "noop", "skip"})
+# Intentional no-reply ack (2026-12-19): clears a pending wake without sending anything.
+NOOP_CHANNELS = frozenset({"noop", "skip"})
 MAX_LEN = 230
 MAX_PARTS = 6
 INJECTION = re.compile(
@@ -63,10 +65,11 @@ class OutboxItem:
     farewell_say: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
     wake_id: str | None = None
+    reason: str | None = None
 
     def game_lines(self) -> list[str]:
-        """Commands to send in-game. Empty for phrases."""
-        if self.channel == "phrases":
+        """Commands to send in-game. Empty for phrases and noop/skip."""
+        if self.channel in {"phrases", "noop"}:
             return []
         if self.channel == "look":
             return ["look"]
@@ -89,6 +92,27 @@ def validate(obj: Any, *, session_id: str | None = None) -> OutboxItem:
         raise OutboxError(f"channel {channel!r} is not allowed")
     if session_id and obj.get("session_id") and obj["session_id"] != session_id:
         raise OutboxError("session_id does not match the current session")
+
+    if channel in NOOP_CHANNELS:
+        # {"session_id": "<id>", "channel": "noop", "wake_id": "w3", "reason": "..."}
+        # "skip" is an alias; "noop" is canonical. text is not required and never sent.
+        wid = obj.get("wake_id")
+        if wid is not None and not isinstance(wid, (str, int)):
+            raise OutboxError("wake_id must be a string")
+        if isinstance(wid, str):
+            wid = wid.strip() or None
+        elif wid is not None:
+            wid = str(wid)
+        reason = obj.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            raise OutboxError("reason must be a string")
+        return OutboxItem(
+            channel="noop",
+            session_id=obj.get("session_id"),
+            raw=obj,
+            wake_id=wid,
+            reason=(reason.strip()[:200] or None) if isinstance(reason, str) else None,
+        )
 
     if channel == "phrases":
         arrival = _require_str(obj, "arrival")

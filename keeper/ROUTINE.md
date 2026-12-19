@@ -69,7 +69,18 @@ Allowed objects:
 {"session_id":"<id>","channel":"look"}
 {"session_id":"<id>","channel":"move","command":"west","authorized_by":"Sin"}
 {"session_id":"<id>","channel":"phrases","arrival":"...","farewell_gossip":"...","farewell_say":"..."}
+{"session_id":"<id>","channel":"noop","wake_id":"<wake_id>","reason":"<optional short string>"}
 ```
+
+### Intentional silence: the noop outbox entry (2026-12-19)
+
+When a wake should NOT get an in-game reply, for example Sin gossiping to another player without asking or addressing SinGrokBot ("I gave you some money Shishioburn, spend it well"), or a general gossip question you can't answer from the sources, write this line to `outbox_path` instead of staying silent:
+
+```json
+{"session_id":"<id>","channel":"noop","wake_id":"<wake_id>","reason":"Sin gossiped to another player"}
+```
+
+The keeper sends NOTHING to the game for it, clears the pending wake named by `wake_id`, and logs `{"type": "wake_skipped", "wake_id": ..., "reason": ...}` in `events.jsonl`, so that wake is not flagged `wake_unanswered`. `"channel": "skip"` is accepted as an alias; `noop` is the canonical form. `text` is not needed and is ignored. `reason` is optional. Always copy the wake's `wake_id`. Without `wake_id`, the keeper clears the pending wake only if exactly one is open; otherwise it clears nothing and logs a note. A `noop` for another `session_id` is rejected like any other outbox line. Staying silent without writing `noop` still leads to a `wake_unanswered` alert after 120 s.
 
 Rules the keeper enforces: text at most 230 characters per line and at most 6 lines (it will split on word boundaries; still keep replies short). No `quit`, `encamp`, `environment`, or `%` immortal-style text. `move` is accepted only when `authorized_by` is `Sin` and `command` is one of `look`, `north`, `south`, `east`, `west`, `up`, `down`, `open door`. Never tell `SinMuseBot`. For `session_start`, write `channel: phrases` (or write the same JSON to `phrases_path` directly). Arrival and farewell lines must be original for this sitting and must not copy a previous sitting.
 
@@ -105,6 +116,7 @@ If kind is tell, mention, gossip_question, bug, followup, or sin_move:
 - Standing rule (Dec 4, 2026, from Frederick): when a player asks SinGrokBot to file a bug, or hints that one should be filed, SinGrokBot files a GitHub issue at https://github.com/nilgirian/Nilgiri-IM-Client/issues. The issue names the player who reported it and says SinGrokBot is filing it on that player's behalf. Do not invent details; include only what the player reported plus any read-only lookup results, marked as unverified. Log the issue URL in the session log's "Bug reports" section. Frederick's words: "If asked to file a bug or hinted to filing a bug by a player then do that at https://github.com/nilgirian/Nilgiri-IM-Client/issues .. indicate which player its coming from and that you are filing it for him."
 - Sin's in-game commands win. The keeper already carries out Sin-only movement (west, east, back to the office, and so on) immediately. Do not fight that. You may still reply in say or tell if Sin also asked a question. A move outbox line is allowed only with authorized_by Sin.
 - Never log in as, or write a tell to, SinMuseBot.
+- If a wake should intentionally get no in-game reply (for example Sin gossiping to another player without asking or addressing SinGrokBot, or a general gossip question you can't answer from the sources), append {"session_id":"<id>","channel":"noop","wake_id":"<wake_id>","reason":"..."} to outbox_path. The keeper sends nothing and clears that pending wake, so no wake_unanswered alert fires. Never use noop for a message addressed to SinGrokBot; the SOP at the top still requires a reply to those.
 - Write replies only by appending JSON lines to outbox_path with Shell (for example a one-line printf or python append). Use channel tell, gossip, or say as appropriate: tell for follow-ups and private answers, gossip when the question was on gossip, say when the player is in the office. Follow the outbox schema exactly. Do not run ssh, sg-*, or game commands from Shell.
 - For a followup kind, tell the player the pending answer from the answers files; exact numbers may be included when the sources support them, and write only to the outbox. The keeper records the delivery when that tell is sent.
 
