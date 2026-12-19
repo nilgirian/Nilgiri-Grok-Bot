@@ -677,3 +677,79 @@ class SinGossipTests(unittest.TestCase):
         from singrokbot_keeper.detect import classify_line
         t = classify_line('Sin gossips, "north"')
         self.assertEqual(t.kind, "sin_move")
+
+
+class ReconnectGossipTests(unittest.TestCase):
+    """SOP (Frederick, 2026-12-19): arrival on gossip only once, at the start of office hours.
+    Reconnects after a drop or linkdead never announce arrival or "back online"."""
+
+    ARRIVAL = "SinGrokBot lights the office lamp and opens the suggestion box for the evening."
+
+    def _setup(self, d):
+        import json
+        from unittest import mock
+        from singrokbot_keeper import keeper as km, paths
+        from singrokbot_keeper import session_state
+        # Hard guard: a unit test must never publish or read real credentials.
+        for target in ("singrokbot_keeper.keeper.publish",):
+            g = mock.patch(target, side_effect=AssertionError("publish called from test"))
+            g.start(); self.addCleanup(g.stop)
+        k = UnansweredWakeTests._keeper(self, d)
+        k.cfg.quiet_test = False  # speech goes to the fake mud below, never to the game
+        k.cfg.ssh_password = lambda: "test-ssh"
+        g = mock.patch.object(km, "read_game_password", return_value="test-game")
+        g.start(); self.addCleanup(g.stop)
+        self._old_hist = paths.PHRASE_HISTORY
+        paths.PHRASE_HISTORY = Path(d) / "phrase-history.txt"
+        self._old_state = (paths.STATE_DIR, session_state.paths.STATE_DIR)
+        paths.STATE_DIR = session_state.paths.STATE_DIR = Path(d) / "state"
+        self._paths, self._ss = paths, session_state
+        self.addCleanup(self._restore)
+        k.phrases_path.write_text(json.dumps({
+            "session_id": "s2", "channel": "phrases", "arrival": self.ARRIVAL,
+            "farewell_gossip": "SinGrokBot turns the office lamp down until next sitting.",
+            "farewell_say": "Office hours are over. Good night.",
+        }))
+        sent = []
+        k.mud.send = lambda t: sent.append(t)
+        k.mud.read_new = lambda: ""
+        k.mud.close = lambda: None
+        k.mud.login = lambda ssh_password, game_password: "IN_WORLD (reconnected)"
+        k._ensure_office = lambda: None
+        k._check_followups = lambda force_who: None
+        return k, sent
+
+    def _restore(self):
+        self._paths.PHRASE_HISTORY = self._old_hist
+        self._paths.STATE_DIR, self._ss.paths.STATE_DIR = self._old_state
+
+    def test_session_start_announces_arrival_on_gossip(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            k, sent = self._setup(d)
+            with mock.patch("singrokbot_keeper.keeper.time.sleep"):
+                k.session_start_wake()
+            self.assertIn(f"gossip {self.ARRIVAL}", sent)
+            ev = UnansweredWakeTests._events(self, k)
+            self.assertEqual([e["text"] for e in ev if e["type"] == "arrival"], [self.ARRIVAL])
+
+    def test_reconnects_after_drop_send_no_gossip(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            k, sent = self._setup(d)
+            with mock.patch("singrokbot_keeper.keeper.time.sleep"):
+                k.session_start_wake()
+                start_gossip = [t for t in sent if t.startswith("gossip ")]
+                sent.clear()
+                k._recover("link dead: no answer to who")
+                k._recover("box paused 1151s: link dead")
+            self.assertEqual(start_gossip, [f"gossip {self.ARRIVAL}"])
+            self.assertEqual([t for t in sent if t.lower().startswith(("gossip ", "say ", "tell "))], [])
+            ev = UnansweredWakeTests._events(self, k)
+            self.assertEqual(sum(1 for e in ev if e["type"] == "reconnect"), 2)
+            skipped = [e for e in ev if e["type"] == "reconnect_gossip_skipped"]
+            self.assertEqual(len(skipped), 2)
+            self.assertFalse(any(e["type"] == "reconnect_gossip" for e in ev))
+            self.assertEqual(k.state.drops, 2)

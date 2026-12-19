@@ -645,14 +645,10 @@ class Keeper:
                 del gp
                 self._event(type="reconnect", status=status)
                 self._ensure_office()
-                # RECONNECT gossip: at most once per sitting, only after a real unplanned drop.
-                if not self.state.reconnect_gossip_sent:
-                    self.state.reconnect_gossip_sent = True
-                    save(self.state)
-                    self._send(f"gossip {phrases.RECONNECT}")
-                    self._event(type="reconnect_gossip", text=phrases.RECONNECT)
-                else:
-                    self._event(type="reconnect_gossip_skipped", reason="already sent this sitting")
+                # SOP (Frederick, 2026-12-19 1:19 AM PT): arrival is announced on gossip only once,
+                # at the start of office hours. Reconnects after a drop or linkdead never post an
+                # arrival or "back online" line, so just log that it was skipped.
+                self._event(type="reconnect_gossip_skipped", reason="arrival announced only at session start")
                 return
             except MudError as e:
                 self._event(type="reconnect_failed", why=str(e))

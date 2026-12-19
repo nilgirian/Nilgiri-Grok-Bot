@@ -11,7 +11,6 @@ from . import paths
 FALLBACK_ARRIVAL = "SinGrokBot is in the office and taking questions about Nilgiri."
 FALLBACK_FAREWELL_GOSSIP = "SinGrokBot is closing the office. Questions welcome again next sitting."
 FALLBACK_FAREWELL_SAY = "Office hours are over. Thanks, and safe travels."
-RECONNECT = "SinGrokBot is back in the office after a drop. Questions welcome."
 
 
 def _norm(s: str) -> str:
