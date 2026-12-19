@@ -70,6 +70,15 @@ Source: Neo-Nilgiri world copy ROOM / ROOM_DOOR csv (room 3131 Park Road east do
 ## Gossip answers (Frederick, 2026-11-03)
 Throughout every session, watch the gossip channel for general open questions about the game. Answer on gossip (with the `gossip` command) only when you actually know the answer; if unsure, stay quiet rather than guessing. Exact numbers may be given to any player when the sources support them.
 
+## Gossip response cap (Frederick, 2026-12-19 11:24 AM PT)
+To keep the gossip channel from getting noisy:
+- **Unaddressed / general gossip question:** answer in **at most 1 gossip response** (1 gossip message).
+- **Gossip question specifically addressed to SinGrokBot** (by name, as SinGrok, or Sin's gossip, which counts as addressed): answer in **at most 2 gossip responses** (2 gossip messages).
+- **If a more comprehensive answer is needed:** use the last allowed gossip message to offer for the player to **come see SinGrokBot at his office**, where they can talk it out, instead of posting 3-4+ messages on gossip.
+- The cap counts gossip messages as they appear in game. One long outbox text that the keeper would split into several gossip messages counts as several.
+- Tells and says are not limited by this cap.
+- Keeper support: wakes for gossip questions carry `gossip_reply_limit` (1 or 2) and a `gossip_reply_rule` hint in the webhook payload. Copy the wake's `wake_id` into each reply line. The keeper drops and logs (`gossip_cap_dropped` in events.jsonl) any gossip line for that wake beyond the limit, so extra gossip lines are simply lost rather than posted.
+
 ## Schedule (2026-11-03)
 Office hours: four 3-hour sessions each weekend, at 7 AM and 7 PM UTC on Saturday and Sunday.
 
